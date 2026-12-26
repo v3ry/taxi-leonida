@@ -224,4 +224,9 @@ This runs VISE's strict validator, compiles both scripts and executes mock gamep
 
 The mod's source code is licensed under the [MIT License](LICENSE).
 
-Thanks to the [VISE project](https://github.com/letilav0/VISE) for the SDK and native documentation. This project is unofficial and includes no game files or VISE binaries.
+## Thanks
+
+- [@VincentCATILLON](https://github.com/VincentCATILLON) for the gamepad shortcuts and automatic input prompts ([#5](https://github.com/v3ry/taxi-leonida/pull/5)).
+- The [VISE project](https://github.com/letilav0/VISE) for the SDK and native documentation.
+
+This project is unofficial and includes no game files or VISE binaries.
