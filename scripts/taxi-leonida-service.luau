@@ -5,7 +5,7 @@ local LANGUAGE_OVERRIDE="auto"
 local CAREER_PROFILE="default" -- "default" or "secondary" (both pay the same GTA wallet)
 local TEST_MODE=false -- true: temporary career, no taxi save or wallet writes
 local TEST_RANK=0 -- TEST only: 0 = progression, 1-5 = fixed tier, direct first fare
-local RESET_CAREER=false -- true: prompt on first T; press T again within 4s to confirm
+local RESET_CAREER=false -- true: use the service shortcut twice within 4s to confirm
 local RESET_ID=1 -- one use per profile and story save; increase for another reset
 
 local VOICE_VOLUME=0.75 -- 0 = mute, 1 = full volume
@@ -25,7 +25,41 @@ local timerPercent,timerMode=readTimer(function()
  return {difficulty=vise.storage.get("difficulty"),custom_percent=vise.storage.get("custom_percent")}
 end)
 vise.log(string.format("[taxi] Driving timer: %s (%.1f%%)",timerMode,timerPercent))
-local KEY="T"
+local controls={connected=false,label="T"}
+-- Poll once per game tick. Keyboard wins simultaneous commands.
+function controls.read()
+ local input=vise.input
+ local connected=input.pad_connected and input.pad_is_down and input.pad_just_pressed
+  and input.pad_connected() or false
+ if connected~=controls.connected then
+  controls.connected=connected
+  controls.usePad=connected
+ end
+ local kind=connected and input.pad_type and input.pad_type()
+ local sony=kind=="dualsense" or kind=="dualshock"
+ local action
+ if input.just_pressed("T") then action="service"
+ elseif input.is_down and input.is_down(0x11) then
+  if input.just_pressed(0x26) then action="grow"
+  elseif input.just_pressed(0x28) then action="shrink"
+  elseif input.just_pressed(0x30) then action="reset" end
+ end
+ if action then controls.usePad=false
+ elseif connected and input.pad_is_down(if sony then "L1" else "LB") then
+  if input.pad_just_pressed("DPAD_RIGHT") then action="service"
+  elseif input.pad_just_pressed("DPAD_UP") then action="grow"
+  elseif input.pad_just_pressed("DPAD_DOWN") then action="shrink"
+  elseif input.pad_just_pressed("DPAD_LEFT") then action="reset" end
+  if action then controls.usePad=true end
+ end
+ controls.label="T"
+ if controls.usePad then
+  -- The bundled Noto Sans lacks U+2192. Keep the direction visible in all fonts.
+  local shoulder=if sony then "L1" elseif kind=="nintendo" then "L" else "LB"
+  controls.label=shoulder.."+->"
+ end
+ return action
+end
 local messages={
  ["fr"]={
   tier_local="Quartier",
@@ -2517,7 +2551,7 @@ local function handleReset()
  if old~=nil and old~="" then resetEnabled=false;resetPending=false;return false end
  if not resetPending then
   resetPending=true;resetTime=4
-  hint((if fr then "Remise à zéro : " else "Reset: ")..CAREER_PROFILE.." ("..profile.done..") "..(if fr then "[T] confirmer sous 4 s" else "[T] confirm within 4s"))
+  hint((if fr then "Remise à zéro : " else "Reset: ")..CAREER_PROFILE.." ("..profile.done..") "..(if fr then "["..controls.label.."] confirmer sous 4 s" else "["..controls.label.."] confirm within 4s"))
   return true
  end
  local before=encode(profile)
@@ -2527,12 +2561,12 @@ local function handleReset()
  local wrote,success=pcall(vise.gameui.save_set,SAVE,generation,encode(fresh))
  if not wrote or success~=true then return cancel("RESET: save failed") end
  profile=fresh
- return cancel(if fr then "Carrière réinitialisée. [T] Démarrer" else "Career reset. [T] Start")
+ return cancel(if fr then "Carrière réinitialisée. ["..controls.label.."] Démarrer" else "Career reset. ["..controls.label.."] Start")
 end
-local function tick(dt)
- local key=vise.input.just_pressed(KEY)
+local function tick(dt,action)
+ local servicePressed=action=="service"
  if not validProfile or type(TEST_MODE)~="boolean" then
-  if key then hint("Check CAREER_PROFILE / TEST_MODE") end
+  if servicePressed then hint("Check CAREER_PROFILE / TEST_MODE") end
   return
  end
  if resetPending then
@@ -2541,15 +2575,15 @@ local function tick(dt)
  end
  if report then
   report.left-=dt
-  if report.left<=0 or key then report=nil end
+  if report.left<=0 or servicePressed then report=nil end
  end
- if not key and not session and not report then return end
- if not loadProfile() then resetPending=false;if key then hint(tr("save_loading")) end; return end
+ if not servicePressed and not session and not report then return end
+ if not loadProfile() then resetPending=false;if servicePressed then hint(tr("save_loading")) end; return end
  if vise.gameui and vise.gameui.mission_flag then
   local ok,story=pcall(vise.gameui.mission_flag)
   if ok and story==true then
    resetPending=false;report=nil
-   if not session then if key then hint(tr("free_roam")) end;return end
+   if not session then if servicePressed then hint(tr("free_roam")) end;return end
    if not session.storyFor then vise.log("[taxi] story flag pending: "..session.phase) end
    session.storyFor=(session.storyFor or 0)+dt
    if session.storyFor>=1.5 then vise.log("[taxi] story flag confirmed");endShift(tr("story_started")) end
@@ -2559,7 +2593,7 @@ local function tick(dt)
    session.storyFor=nil;session.lastSample=nil;session.sample=0
   end
  end
- if key and session then
+ if servicePressed and session then
   local shift=session.shift
   if dirty then save() end
   endShift(tr("shift_end"));report=shift;report.left=14;flashTime=0;return
@@ -2567,7 +2601,7 @@ local function tick(dt)
  if report then return end
  local p=n("PLAYER::GET_PLAYER_PED","i32->h",0)
  local at=alive(p) and pos(p) or nil
- if key then
+ if servicePressed then
   if not handleReset() then start(at and p,at) end
   return
  end
@@ -2959,7 +2993,7 @@ local function readHudScale()
  return if ok and type(v)=="number" and v==v and math.abs(v)<math.huge then math.clamp(v,.75,2) else 1
 end
 local hudScale=readHudScale()
-vise.log("[taxi] HUD scale: "..hudScale.." / Ctrl+Up, Ctrl+Down, Ctrl+0")
+vise.log("[taxi] HUD scale: "..hudScale.." / PlayStation L1 or Xbox LB + D-pad Up/Down/Left (larger/smaller/reset) / Ctrl+Up, Ctrl+Down, Ctrl+0")
 local function panelScale(w,h,fh)
  local base=math.max(math.clamp(h/1000,.84,1.65),fh/19)
  return math.min(base*hudScale,h*.9/426,w*.92/420)
@@ -3034,7 +3068,7 @@ local function drawPanel(scale,font)
   pair(316,wds[23],"$"..profile.tips)
   pair(342,wds[21],"$"..profile.earned,mint)
   pair(368,wds[24].." "..lv,profile.xp..(if lv<50 then " / "..threshold(lv+1) else "").." XP",gold)
-  pair(394,if dirty then wds[25] else badge.."  /  LEONIDA","[T]   "..math.ceil(r.left).." s",if dirty then red else dim)
+  pair(394,if dirty then wds[25] else badge.."  /  LEONIDA","["..controls.label.."]   "..math.ceil(r.left).." s",if dirty then red else dim)
   hudAge=0;return
  end
  local base=if t and t.person then 279*s elseif t then 155*s else 0
@@ -3049,9 +3083,9 @@ local function drawPanel(scale,font)
   local action,clock,dist,sec,index,l=state(t)
   local tint=if index==7 then mint elseif sec and sec<=10 then red elseif sec and sec<=20 then gold else white
   local title=badge.."  /  "..tr(t.level.name).."  "..t.rank.."/5"
-  if measure(title)+measure("["..KEY.."] "..l[11])+pad>inner then title=badge.."  /  "..t.rank.."/5" end
+  if measure(title)+measure("["..controls.label.."] "..l[11])+pad>inner then title=badge.."  /  "..t.rank.."/5" end
   text(pad,10*s,title,gold)
-  text(width-pad,10*s,"["..KEY.."] "..l[11],dim,true)
+  text(width-pad,10*s,"["..controls.label.."] "..l[11],dim,true)
   local a=pad
   for j=1,#clock do
    local c=clock:sub(j,j)
@@ -3115,13 +3149,11 @@ local function drawPanel(scale,font)
  hudAge=0
 end
 local hudFont={wait=0,last="",preview=if hudScale~=1 then 3 else 0}
-function hudFont.adjust()
- local input=vise.input
- if not input or not input.is_down or not input.is_down(0x11) then return end
+function hudFont.adjust(action)
  local nextScale=hudScale
- if input.just_pressed(0x26) then nextScale+=.25
- elseif input.just_pressed(0x28) then nextScale-=.25
- elseif input.just_pressed(0x30) then nextScale=1 else return end
+ if action=="grow" then nextScale+=.25
+ elseif action=="shrink" then nextScale-=.25
+ elseif action=="reset" then nextScale=1 else return end
  nextScale=math.clamp(math.round(nextScale*100)/100,.75,2)
  local ok,saved=true,true
  if nextScale~=hudScale then
@@ -3212,13 +3244,14 @@ local errors=0
 vise.on_tick(function(dt)
  if errors>=3 then return end
  dt=gameStep(dt);if dt<=0 then return end
- hudFont.adjust()
+ local action=controls.read()
+ hudFont.adjust(action)
  if hudFont.message then vise.log("[taxi] HUD font: "..hudFont.message);hudFont.message=nil end
  hudFont.preview=math.max(0,hudFont.preview-dt)
  refreshLanguage(dt)
- local ok,err=pcall(tick,math.clamp(tonumber(dt) or 0,0,0.2))
+ local ok,err=pcall(tick,dt,action)
  if not ok then errors+=1;pcall(endShift);hint(tr("error").." "..tostring(err)) end
  updateDisplay(math.clamp(tonumber(dt) or 0,0,0.2))
 end)
 vise.on_unload(function() endShift(nil) end)
-vise.log("[taxi-leonida-service] v1.8.0 / Living Passengers / T: "..badge)
+vise.log("[taxi-leonida-service] v1.8.0 / Living Passengers / PlayStation L1 + D-pad Right, Xbox LB + D-pad Right or T: "..badge)

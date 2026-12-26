@@ -17,10 +17,23 @@ portwatch-verify-qfqzg5b4azvp
 
 1. Download and extract [Taxi-Leonida-v1.8.0.zip](https://github.com/v3ry/taxi-leonida/releases/download/v1.8.0/Taxi-Leonida-v1.8.0.zip). Back up your save before upgrading. Keep your customized `.data/taxi-leonida-service.json` if upgrading.
 2. With the game closed, copy `taxi-leonida-service.luau`, `.data/taxi-leonida-service.json` (preserve the `.data/` subfolder) and the `taxi_us/`, `taxi_living/` and `taxi_fonts/` folders into `vodka-win64/scripts/`. Replace the old service and remove any duplicate copies or legacy `03-taxi-leonida.luau`. Keep a separate save when trying mods. On upgrade, keep your existing JSON instead of overwriting it.
-3. In free roam, get into the driver's seat of an existing **Stanier G2**, **Sojourn**, **Karin Allander**, **Karin Vivanite** or **Declasse Granger** (not the 3600LX) and press **T**. The default configuration accepts the civilian variants of those base models as well as taxis. Press **T** again to stop the service.
+3. In free roam, get into the driver's seat of an existing **Stanier G2**, **Sojourn**, **Karin Allander**, **Karin Vivanite** or **Declasse Granger** (not the 3600LX) and use the [service shortcut](#controls). On DualShock 4 or DualSense, hold **L1** and tap **D-pad right**. On Xbox, use **LB + D-pad right**. On keyboard, press **T**. The default configuration accepts the civilian variants of those base models as well as taxis. Repeat the service shortcut to stop the service.
 4. Follow the yellow marker to your pickup and stop for the passenger to board. At the destination, pull over on the marked side and stop until the passenger gets out. Successful fares pay GTA dollars and the next fare dispatches automatically.
 
 The five tiers add longer routes, tighter timing and multi-stop fares. Drop-offs target nearby roadside stops, not building entrances.
+
+## Controls
+
+| Action | Keyboard | Xbox | PlayStation (DualShock 4 / DualSense) |
+| --- | --- | --- | --- |
+| Start or stop service, restart from report | T | LB + D-pad right | L1 + D-pad right |
+| Enlarge HUD | Ctrl + ↑ | LB + D-pad up | L1 + D-pad up |
+| Shrink HUD | Ctrl + ↓ | LB + D-pad down | L1 + D-pad down |
+| Reset HUD to 100% | Ctrl + 0 | LB + D-pad left | L1 + D-pad left |
+
+Hold the shoulder button shown above (L on Nintendo), then tap a direction on the D-pad. Both input methods stay active. When VISE detects a controller, prompts switch to gamepad. They then follow the last taxi shortcut used and return to keyboard on disconnect. Keyboard shortcuts take priority if both fire in the same frame. The script does not suppress the game's own controls.
+
+**PlayStation on PC** — Use the directional buttons to the left of the touchpad. Keep L1 held and tap once per adjustment. The HUD shows `[L1+->]` for service. If a remapper presents the controller as Xbox, the HUD shows LB instead. The same physical shoulder button works with the default mapping.
 
 ## Living Passengers
 
@@ -191,7 +204,7 @@ If the runner doesn't expose the language or returns an unknown ID, the service 
 
 ## Experimental: TOTO spawner
 
-The optional [stock-only TOTO script](https://github.com/v3ry/taxi-leonida/blob/v1.8.0/experimental/taxi-toto.luau) is **not included in the installation ZIP**. Remove older TOTO versions: a crash was reported after exiting the vehicle with the old customization logic. The replacement requests a civilian Stanier G2 without changing any parts. To try it, add the script beside the service and type **T O T O** quickly on foot near a clear road. If it doesn't appear, use an existing vehicle. No need to get out and back in.
+The optional [stock-only TOTO script](https://github.com/v3ry/taxi-leonida/blob/v1.8.0/experimental/taxi-toto.luau) is **not included in the installation ZIP**. Remove older TOTO versions: a crash was reported after exiting the vehicle with the old customization logic. The replacement requests a civilian Stanier G2 without changing any parts. This optional spawn shortcut requires a keyboard. For controller-only play, use an existing eligible vehicle. To try it, add the script beside the service and type **T O T O** quickly on foot near a clear road. If it doesn't appear, use an existing vehicle. No need to get out and back in.
 
 ## Uninstall
 
