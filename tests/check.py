@@ -49,8 +49,8 @@ def main():
                 else:
                     print(line)
             if source.startswith('scripts/'):
-                assets = {f'{folder}/{p.name}' for folder in ('taxi_us','taxi_living') for p in (ROOT / 'scripts' / folder).glob('*.opus')}
-                if clips != assets or len(clips) != 244:
+                assets = {f'{folder}/{p.name}' for folder in ('taxi_us','taxi_living','taxi_dispatch') for p in (ROOT / 'scripts' / folder).glob('*.opus')}
+                if clips != assets or len(clips) != 272:
                     raise ValueError(f'Audio mismatch: {clips ^ assets}')
                 print(f'All {len(clips)} voices and lines resolved; 13 UI locales checked.')
                 normal = script.read_text(encoding='utf-8')

@@ -27,9 +27,9 @@ end)
 vise.log(string.format("[taxi] Driving timer: %s (%.1f%%)",timerMode,timerPercent))
 local controls={connected=false,label="T"}
 -- Poll once per game tick. Keyboard wins simultaneous commands.
-function controls.read()
+local function readInput(keyOnly)
  local input=vise.input
- local connected=input.pad_connected and input.pad_is_down and input.pad_just_pressed
+ local connected=not keyOnly and input.pad_connected and input.pad_is_down and input.pad_just_pressed
   and input.pad_connected() or false
  if connected~=controls.connected then
   controls.connected=connected
@@ -59,6 +59,15 @@ function controls.read()
   controls.label=shoulder.."+->"
  end
  return action
+end
+function controls.read()
+ local ok,action=pcall(readInput,false)
+ if ok then controls.warned=false;return action end
+ if not controls.warned then vise.log("[taxi] Controller unavailable, using keyboard");controls.warned=true end
+ controls.usePad=false;controls.label="T"
+ local ready,key=pcall(readInput,true)
+ if ready then return key end
+ return nil
 end
 local messages={
  ["fr"]={
@@ -107,7 +116,7 @@ local messages={
   pickup_occupied="Point de rendez-vous occupé.",
   create_refused="Demande de création du client refusée.",
   pickup_cancelled="Client annulé : impossible d’afficher le rendez-vous.",
-  pickup_ready="{1} {2}/5 — le client est en place. Suis le GPS. Série : {3}.",
+  pickup_ready="{1} {2}/5 — le client est en place. Rejoins le repère taxi. Série : {3}.",
   npc_gone="Le client n’est plus au rendez-vous.",
   seat_busy="Aucune place libre.",
   boarding="Client repéré : il monte. Reste à l’arrêt.",
@@ -961,10 +970,16 @@ end
 -- 1.7.1: never write the player's waypoint, including on unload.
 local Dispatch={}
 local nav={}
+function nav.audit(active)
+ local mode=if active==true then 'personal' elseif active==false then 'free' else 'unknown'
+ local ok,has=optional("PATH::_HAS_ROUTE_IN_GPS_SLOT","i32->b",3)
+ local state=mode..' slot3='..(if ok then tostring(has) else '?')
+ if state~=nav.last then vise.log('[taxi] GPS '..state);nav.last=state end
+end
 function nav.move(at)
  if not ownWaypoint then return false end
  local ok,moved=optional("MAP::SET_BLIP_COORDS","i32,v3->b",ownWaypoint,at.x,at.y,at.z)
- if ok and moved then nav.delay=.25;nav.pending=true;return true end
+ if ok and moved then nav.goal=at;nav.delay=.25;nav.pending=true;return true end
  return false
 end
 function nav.watch(dt)
@@ -972,8 +987,11 @@ function nav.watch(dt)
  nav.delay-=dt;if nav.delay>0 then return end
  nav.delay=.8
  local checked,active=optional("MAP::IS_WAYPOINT_ACTIVE","->b")
- if not checked or active~=false then return end
+ nav.audit(if checked then active else nil)
+ if not checked or active~=false then nav.pending=true;nav.manual=true;return end
+ nav.manual=false
  local ok,found=optional("PATH::GET_GPS_BLIP_ROUTE_FOUND","->b")
+ nav.missing=ok and found==false
  if not nav.pending and (not ok or found~=false) then return end
  local sent=optional("MAP::_PLAYER_ADD_ROUTE_TO_BLIP","i32,i32->",0,ownWaypoint)
  nav.pending=not sent;nav.delay=2.5
@@ -985,16 +1003,17 @@ local function gps(at,pickup)
   if not optional("MAP::REMOVE_BLIP","buf->",b) then vise.log("[taxi] marker cleanup unavailable");return false end
   ownWaypoint=nil
  end
+ nav.goal=nil;nav.manual=false;nav.missing=false;nav.pending=false
  if not at then return true end
  local ok,id=optional("MAP::BLIP_ADD_FOR_COORDS","u32,v3->i32",0x1857A152,at.x,at.y,at.z)
  if not ok or type(id)~="number" or id<=0 or id>2147483647 then vise.log("[taxi] no objective marker");return false end
- ownWaypoint=id;nav.count=0;nav.delay=.35
- local tint,applied=optional("MAP::_BLIP_OVERRIDE_COLOUR","i32,b,u32->b",id,true,if pickup then 0x96085F9C else 0x41DD2EAF)
- if not tint or not applied then vise.log("[taxi] default marker colour") end
+ ownWaypoint=id;nav.last=nil;nav.missing=false;nav.count=0;nav.delay=.35
+ local tint,applied=optional("MAP::_BLIP_OVERRIDE_COLOUR","i32,b,u32->b",id,true,0x96085F9C)
+ vise.log("[taxi] yellow requested call="..tostring(tint).." result="..tostring(applied))
  local checked,active=optional("MAP::IS_WAYPOINT_ACTIVE","->b")
  local route=checked and active==false and optional("MAP::_PLAYER_ADD_ROUTE_TO_BLIP","i32,i32->",0,id)
- nav.pending=not route
- vise.log(string.format("[taxi] 1.7.2 marker=%d pickup=%s routeRequested=%s",id,tostring(pickup==true),tostring(route)))
+ nav.manual=not checked or active~=false;nav.goal=at;nav.pending=not route
+ vise.log(string.format("[taxi] 1.9.0 marker=%d pickup=%s routeRequested=%s",id,tostring(pickup==true),tostring(route)))
  return true
 end
 
@@ -1038,14 +1057,31 @@ local copy={
 }
 local function words() return copy[activeLocale] or copy.en end
 local fields={"done","streak","earned","best","xp","stars","reviews","meters","perfect","peak","tips","riders","failed","last"}
+local S={cfg={},pending={},history={},codes={"OK","UNVERIFIED","MISMATCH","FAILED","EVADED"}}
+for _,key in ipairs({"night","vip","safe","five","awards","special"}) do table.insert(fields,key) end
+for i=1,5 do for _,k in ipairs({"cash","status","score","bonus"}) do table.insert(fields,k..i) end end
+S.settings={
+ {"event_rate",40,0,100,"Événements %","Events %"},{"passenger_volume",75,0,100,"Volume clients","Passenger volume"},
+ {"passenger_rate",100,0,100,"Bavardage %","Chatter %"},{"radio_volume",65,0,100,"Volume centrale","Dispatch volume"},
+ {"radio_rate",100,0,100,"Centrale %","Dispatch %"},{"hud_x",100,0,100,"HUD X","HUD X"},{"hud_y",10,0,100,"HUD Y","HUD Y"},
+ {"dishonest",true,0,0,"Clients malhonnêtes","Fare dodgers"},{"crime",true,0,0,"Courses criminelles","Crime events"},
+ {"alerts",true,0,0,"Alertes de paiement","Payment alerts"},{"achievements",true,0,0,"Succès et primes","Achievements"},
+ {"trip_style",1,1,3,"Trajets : mixtes / courts / longs","Trips: mixed / short / long"}}
+for _,d in ipairs(S.settings) do
+ local ok,v=pcall(function() return vise.storage.get(d[1]) end)
+ if not ok or type(v)~=type(d[2]) or (type(v)=="number" and (v~=v or v<d[3] or v>d[4])) then v=d[2] end
+ S.cfg[d[1]]=if type(v)=="number" then math.round(v) else v
+end
+function S.chance(rate) return rate>=100 or (rate>0 and math.random(100)<=rate) end
 local function decode(data)
  local p={}
  for _,key in ipairs(fields) do p[key]=0 end
  if data==nil or data=="" then return p end
- if type(data)~="string" or #data>256 then return nil end
+ if type(data)~="string" or #data>640 then return nil end
  local legacy=data:match("^%d+,%d+,%d+,%d+$")
+ local extended=data:sub(1,3)=="C3:"
  if not legacy then
-  if data:sub(1,3)~="C2:" then return nil end
+  if not extended and data:sub(1,3)~="C2:" then return nil end
   data=data:sub(4)
  end
  local i=0
@@ -1056,13 +1092,13 @@ local function decode(data)
  end
  if legacy then
   p.xp=math.min(100000,p.done*100);p.peak=p.streak;p.riders=p.done
- elseif i~=#fields or p.last>10 or p.stars>5*p.reviews or p.stars<p.reviews then return nil end
+ elseif i~=(if extended then #fields else 14) or p.awards>255 or p.last>10 or p.stars>5*p.reviews or p.stars<p.reviews then return nil end
  return p
 end
 local function encode(p)
  local out={}
  for i,key in ipairs(fields) do out[i]=string.format("%.0f",p[key]) end
- return "C2:"..table.concat(out,",")
+ return "C3:"..table.concat(out,",")
 end
 local generation,profile=nil,decode(nil)
 local session,report,dirty=nil,nil,false
@@ -1104,8 +1140,39 @@ local function goalText(id)
  return table.concat(parts," / ")
 end
 local Life={}
+S.badges={{"done",10,250,"Premier service"},{"night",25,1000,"Night Rider"},{"safe",10,1500,"Safety First"},{"vip",50,5000,"VIP Driver"},{"meters",500000,5000,"Explorer"},{"five",20,3000,"Five Stars"},{"peak",25,5000,"Unstoppable"},{"done",500,25000,"Taxi Legend"}}
+function S.stars(t,met)
+ local minus=math.floor((100-t.comfort)/10)+(met and 0 or 1)
+ if t.hit then minus=math.max(1,minus) end
+ if t.pedHit then minus+=2 end
+ if t.life and t.life.asked and t.life.finished and t.life.reward==0 then minus+=1 end
+ if t.deadline and t.time>t.deadline then minus+=1 end
+ return math.clamp(5-minus,1,5)
+end
+function S.preview(t,q)
+ local p=profile
+ local nextStats={done=p.done+1,night=p.night+(t.night and 1 or 0),vip=p.vip+(t.rank==5 and 1 or 0),
+ safe=if t.hit or t.pedHit then 0 else p.safe+1,five=p.five+(q.stars==5 and 1 or 0),meters=p.meters+math.floor(t.meters+.5),peak=math.max(p.peak,p.streak+1)}
+ q.new=0;q.bonus=0;q.names={};q.stats=nextStats
+ if S.cfg.achievements then
+  for i,b in ipairs(S.badges) do
+   local bit=2^(i-1)
+   if bit32.band(p.awards,bit)==0 and nextStats[b[1]]>=b[2] then
+    q.new+=bit;q.bonus+=b[3];table.insert(q.names,b[4])
+   end
+  end
+ end
+ q.extra+=q.bonus;q.cash+=q.bonus
+end
+function S.record(q,status)
+ local p=profile
+ for i=5,2,-1 do for _,k in ipairs({"cash","status","score","bonus"}) do p[k..i]=p[k..(i-1)] end end
+ p.cash1=q.cash;p.status1=table.find(S.codes,status) or 2;p.score1=q.stars or 0;p.bonus1=q.bonus or 0
+end
 local function resetMeter(t)
- t.life=nil
+ t.life=nil;t.assigned=nil;t.unverified=nil
+ t.friendReply=nil;t.friendTries=0;t.sub=nil;t.event=nil;t.night=false;t.pedHit=false;t.premium=false;t.street=nil;t.stationLine=nil;t.radioLeft=0;t.surge=0
+ t.gap=nil;t.followAt=0;t.pauseStart=nil;t.pausedTaxi=nil;t.friendAttempts=0;t.groupDirect=nil;t.subLeft=0
  -- A shuffled bag prevents duplicates in a shift; avoid repeating the last paid rider across loads.
  if not t.bag or #t.bag==0 then t.bag={1,2,3,4,5,6,7,8,9,10} end
  local i=math.random(1,#t.bag)
@@ -1136,21 +1203,30 @@ local function quote(t)
  local tip=math.floor(math.max(0,t.comfort-70)*1.6)+(met and g[6] or 0)
  if profile.reviews>=5 and profile.stars>=4.8*profile.reviews then tip+=10 end
  if t.life then tip+=t.life.loyalty+t.life.reward end
+ if t.premium then tip+=35 end
+ if t.event=="runner" or (t.life and t.life.runner) then tip=0 end
  local base=t.level.base+math.floor(t.billable/24)+2*math.floor(level(profile.xp)/5)
  local fare=math.floor(base*t.mult)
  local extra=t.extra or 0
  if t.deadline and not t.arrived and t.time<=t.deadline then extra=65 end
+ if t.street then extra+=t.street(t) end
  t.quote={cash=fare+tip+extra,tip=tip,extra=extra,met=met,pending=pending,base=fare}
+ if t.arrived then t.quote.stars=S.stars(t,met);S.preview(t,t.quote) end
  return t.quote
 end
 local function newShift()
  return {age=0,done=0,riders=0,meters=0,earned=0,xp=0,perfect=0,peak=0,failed=0,tips=0,first=level(profile.xp),best=0}
 end
 local function settle(t,q)
- local stars=math.clamp(5-math.floor((100-t.comfort)/10)-(q.met and 0 or 1),1,5)
+ local stars=q.stars or S.stars(t,q.met)
  local perfect=stars==5 and not t.hit and not t.jerk and t.comfort==100
  local xp=55+t.rank*8+math.min(60,math.floor(t.billable/80))+(q.met and 25 or 0)+(perfect and 20 or 0)+(q.extra>0 and 15 or 0)
  profile.streak+=1;profile.stars+=stars;profile.reviews+=1;profile.last=t.person
+ if q.stats then
+  profile.safe=q.stats.safe;profile.night=q.stats.night;profile.vip=q.stats.vip;profile.five=q.stats.five
+  profile.awards=bit32.bor(profile.awards,q.new)
+  if t.event then profile.special+=1 end
+ end
  for _,p in ipairs({profile,t.shift}) do
   p.done+=1;p.earned+=q.cash;p.tips+=q.tip;p.xp+=xp;p.riders+=if t.kind==1 then 2 else 1
   p.meters+=math.floor(t.meters+.5);p.perfect+=if perfect then 1 else 0
@@ -1163,6 +1239,7 @@ local calmPassengers=timerMode=="easy" or (function()
  return ok and flag==true
 end)()
 vise.log("[taxi] Calm passengers: "..tostring(calmPassengers))
+S.forced=calmPassengers and timerMode~="easy";pcall(function() S.forced=vise.storage.get("force_calm_passengers")==true end)
 local function calmEvents(h,on)
  if calmPassengers and valid(h) then
   if not optional("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",h,on) then vise.log("[taxi] Passenger event control unavailable") end
@@ -1200,7 +1277,9 @@ local function clearFriend(t)
  if t.friend then
   local f=t.friend;t.friend=nil
   pcall(function()
-   if alive(f) and exists(t.v) and vehicle(f)==t.v and speed(t.v)<1 then
+   if alive(f) and not valid(vehicle(f)) and t.stage<2 then
+    optional("TASK::TASK_WANDER_STANDARD","h,f32,i32->",f,1,0)
+   elseif alive(f) and exists(t.v) and vehicle(f)==t.v and speed(t.v)<1 then
     n("TASK::TASK_LEAVE_VEHICLE","h,h,i32,h,u64,i32->",f,t.v,0,ZERO,0,0)
    end
   end)
@@ -1239,12 +1318,236 @@ local function rotate(group,count)
  end
  index=index%count+1;cursor[group]=index;return index
 end
+S.qa=false
+S.subs={
+["taxi_living/ava_speed.opus"]="Hey, slow down! I want to get there in one piece.",
+["taxi_living/ava_crash.opus"]="Whoa! What did we just hit?",
+["taxi_living/ava_brake.opus"]="Easy on the brakes! I nearly lost my coffee.",
+["taxi_living/ava_detour.opus"]="Are we going the long way? I swear we passed that corner.",
+["taxi_living/ava_ped.opus"]="Stop! You just hit someone!",
+["taxi_living/ava_regular.opus"]="Hey, I remember you! A little extra for my favorite driver.",
+["taxi_living/ava_radio.opus"]="Can we change the station? This song is everywhere.",
+["taxi_living/ava_calm.opus"]="Could you take it easy for a bit? I get carsick.",
+["taxi_living/ava_runner.opus"]="Sorry, gotta run!",
+["taxi_living/ava_redirect.opus"]="Wait, change of plans! I just sent you the new address.",
+["taxi_living/ava_rush.opus"]="Get me there in time and I’ll throw in sixty-five bucks.",
+["taxi_living/ava_chat.opus"]="My first night here I took a cab two blocks. It was raining sideways.",
+["taxi_living/emma_speed.opus"]="Hey, slow down! I want to get there in one piece.",
+["taxi_living/emma_crash.opus"]="Whoa! What did we just hit?",
+["taxi_living/emma_brake.opus"]="Easy on the brakes! I nearly lost my coffee.",
+["taxi_living/emma_detour.opus"]="Are we going the long way? I swear we passed that corner.",
+["taxi_living/emma_ped.opus"]="Stop! You just hit someone!",
+["taxi_living/emma_regular.opus"]="Hey, I remember you! A little extra for my favorite driver.",
+["taxi_living/emma_radio.opus"]="Can we change the station? This song is everywhere.",
+["taxi_living/emma_calm.opus"]="Could you take it easy for a bit? I get carsick.",
+["taxi_living/emma_runner.opus"]="Sorry, gotta run!",
+["taxi_living/emma_redirect.opus"]="Wait, change of plans! I just sent you the new address.",
+["taxi_living/emma_rush.opus"]="Get me there in time and I’ll throw in sixty-five bucks.",
+["taxi_living/emma_chat.opus"]="My first night here I took a cab two blocks. It was raining sideways.",
+["taxi_living/jenny_speed.opus"]="Hey, slow down! I want to get there in one piece.",
+["taxi_living/jenny_crash.opus"]="Whoa! What did we just hit?",
+["taxi_living/jenny_brake.opus"]="Easy on the brakes! I nearly lost my coffee.",
+["taxi_living/jenny_detour.opus"]="Are we going the long way? I swear we passed that corner.",
+["taxi_living/jenny_ped.opus"]="Stop! You just hit someone!",
+["taxi_living/jenny_regular.opus"]="Hey, I remember you! A little extra for my favorite driver.",
+["taxi_living/jenny_radio.opus"]="Can we change the station? This song is everywhere.",
+["taxi_living/jenny_calm.opus"]="Could you take it easy for a bit? I get carsick.",
+["taxi_living/jenny_runner.opus"]="Sorry, gotta run!",
+["taxi_living/jenny_redirect.opus"]="Wait, change of plans! I just sent you the new address.",
+["taxi_living/jenny_rush.opus"]="Get me there in time and I’ll throw in sixty-five bucks.",
+["taxi_living/jenny_chat.opus"]="My first night here I took a cab two blocks. It was raining sideways.",
+["taxi_living/michelle_speed.opus"]="Hey, slow down! I want to get there in one piece.",
+["taxi_living/michelle_crash.opus"]="Whoa! What did we just hit?",
+["taxi_living/michelle_brake.opus"]="Easy on the brakes! I nearly lost my coffee.",
+["taxi_living/michelle_detour.opus"]="Are we going the long way? I swear we passed that corner.",
+["taxi_living/michelle_ped.opus"]="Stop! You just hit someone!",
+["taxi_living/michelle_regular.opus"]="Hey, I remember you! A little extra for my favorite driver.",
+["taxi_living/michelle_radio.opus"]="Can we change the station? This song is everywhere.",
+["taxi_living/michelle_calm.opus"]="Could you take it easy for a bit? I get carsick.",
+["taxi_living/michelle_runner.opus"]="Sorry, gotta run!",
+["taxi_living/michelle_redirect.opus"]="Wait, change of plans! I just sent you the new address.",
+["taxi_living/michelle_rush.opus"]="Get me there in time and I’ll throw in sixty-five bucks.",
+["taxi_living/michelle_chat.opus"]="My first night here I took a cab two blocks. It was raining sideways.",
+["taxi_living/aria_speed.opus"]="Hey, slow down! I want to get there in one piece.",
+["taxi_living/aria_crash.opus"]="Whoa! What did we just hit?",
+["taxi_living/aria_brake.opus"]="Easy on the brakes! I nearly lost my coffee.",
+["taxi_living/aria_detour.opus"]="Are we going the long way? I swear we passed that corner.",
+["taxi_living/aria_ped.opus"]="Stop! You just hit someone!",
+["taxi_living/aria_regular.opus"]="Hey, I remember you! A little extra for my favorite driver.",
+["taxi_living/aria_radio.opus"]="Can we change the station? This song is everywhere.",
+["taxi_living/aria_calm.opus"]="Could you take it easy for a bit? I get carsick.",
+["taxi_living/aria_runner.opus"]="Sorry, gotta run!",
+["taxi_living/aria_redirect.opus"]="Wait, change of plans! I just sent you the new address.",
+["taxi_living/aria_rush.opus"]="Get me there in time and I’ll throw in sixty-five bucks.",
+["taxi_living/aria_chat.opus"]="My first night here I took a cab two blocks. It was raining sideways.",
+["taxi_living/guy_speed.opus"]="Hey, slow down! I want to get there in one piece.",
+["taxi_living/guy_crash.opus"]="Whoa! What did we just hit?",
+["taxi_living/guy_brake.opus"]="Easy on the brakes! I nearly lost my coffee.",
+["taxi_living/guy_detour.opus"]="Are we going the long way? I swear we passed that corner.",
+["taxi_living/guy_ped.opus"]="Stop! You just hit someone!",
+["taxi_living/guy_regular.opus"]="Hey, I remember you! A little extra for my favorite driver.",
+["taxi_living/guy_radio.opus"]="Can we change the station? This song is everywhere.",
+["taxi_living/guy_calm.opus"]="Could you take it easy for a bit? I get carsick.",
+["taxi_living/guy_runner.opus"]="Sorry, gotta run!",
+["taxi_living/guy_redirect.opus"]="Wait, change of plans! I just sent you the new address.",
+["taxi_living/guy_rush.opus"]="Get me there in time and I’ll throw in sixty-five bucks.",
+["taxi_living/guy_chat.opus"]="My first night here I took a cab two blocks. It was raining sideways.",
+["taxi_living/andrew_speed.opus"]="Hey, slow down! I want to get there in one piece.",
+["taxi_living/andrew_crash.opus"]="Whoa! What did we just hit?",
+["taxi_living/andrew_brake.opus"]="Easy on the brakes! I nearly lost my coffee.",
+["taxi_living/andrew_detour.opus"]="Are we going the long way? I swear we passed that corner.",
+["taxi_living/andrew_ped.opus"]="Stop! You just hit someone!",
+["taxi_living/andrew_regular.opus"]="Hey, I remember you! A little extra for my favorite driver.",
+["taxi_living/andrew_radio.opus"]="Can we change the station? This song is everywhere.",
+["taxi_living/andrew_calm.opus"]="Could you take it easy for a bit? I get carsick.",
+["taxi_living/andrew_runner.opus"]="Sorry, gotta run!",
+["taxi_living/andrew_redirect.opus"]="Wait, change of plans! I just sent you the new address.",
+["taxi_living/andrew_rush.opus"]="Get me there in time and I’ll throw in sixty-five bucks.",
+["taxi_living/andrew_chat.opus"]="My first night here I took a cab two blocks. It was raining sideways.",
+["taxi_living/brian_speed.opus"]="Hey, slow down! I want to get there in one piece.",
+["taxi_living/brian_crash.opus"]="Whoa! What did we just hit?",
+["taxi_living/brian_brake.opus"]="Easy on the brakes! I nearly lost my coffee.",
+["taxi_living/brian_detour.opus"]="Are we going the long way? I swear we passed that corner.",
+["taxi_living/brian_ped.opus"]="Stop! You just hit someone!",
+["taxi_living/brian_regular.opus"]="Hey, I remember you! A little extra for my favorite driver.",
+["taxi_living/brian_radio.opus"]="Can we change the station? This song is everywhere.",
+["taxi_living/brian_calm.opus"]="Could you take it easy for a bit? I get carsick.",
+["taxi_living/brian_runner.opus"]="Sorry, gotta run!",
+["taxi_living/brian_redirect.opus"]="Wait, change of plans! I just sent you the new address.",
+["taxi_living/brian_rush.opus"]="Get me there in time and I’ll throw in sixty-five bucks.",
+["taxi_living/brian_chat.opus"]="My first night here I took a cab two blocks. It was raining sideways.",
+["taxi_living/roger_speed.opus"]="Hey, slow down! I want to get there in one piece.",
+["taxi_living/roger_crash.opus"]="Whoa! What did we just hit?",
+["taxi_living/roger_brake.opus"]="Easy on the brakes! I nearly lost my coffee.",
+["taxi_living/roger_detour.opus"]="Are we going the long way? I swear we passed that corner.",
+["taxi_living/roger_ped.opus"]="Stop! You just hit someone!",
+["taxi_living/roger_regular.opus"]="Hey, I remember you! A little extra for my favorite driver.",
+["taxi_living/roger_radio.opus"]="Can we change the station? This song is everywhere.",
+["taxi_living/roger_calm.opus"]="Could you take it easy for a bit? I get carsick.",
+["taxi_living/roger_runner.opus"]="Sorry, gotta run!",
+["taxi_living/roger_redirect.opus"]="Wait, change of plans! I just sent you the new address.",
+["taxi_living/roger_rush.opus"]="Get me there in time and I’ll throw in sixty-five bucks.",
+["taxi_living/roger_chat.opus"]="My first night here I took a cab two blocks. It was raining sideways.",
+["taxi_living/eric_speed.opus"]="Hey, slow down! I want to get there in one piece.",
+["taxi_living/eric_crash.opus"]="Whoa! What did we just hit?",
+["taxi_living/eric_brake.opus"]="Easy on the brakes! I nearly lost my coffee.",
+["taxi_living/eric_detour.opus"]="Are we going the long way? I swear we passed that corner.",
+["taxi_living/eric_ped.opus"]="Stop! You just hit someone!",
+["taxi_living/eric_regular.opus"]="Hey, I remember you! A little extra for my favorite driver.",
+["taxi_living/eric_radio.opus"]="Can we change the station? This song is everywhere.",
+["taxi_living/eric_calm.opus"]="Could you take it easy for a bit? I get carsick.",
+["taxi_living/eric_runner.opus"]="Sorry, gotta run!",
+["taxi_living/eric_redirect.opus"]="Wait, change of plans! I just sent you the new address.",
+["taxi_living/eric_rush.opus"]="Get me there in time and I’ll throw in sixty-five bucks.",
+["taxi_living/eric_chat.opus"]="My first night here I took a cab two blocks. It was raining sideways.",
+["taxi_us/ava_arrival1.opus"]="Hi! So glad you found me.",
+["taxi_us/ava_arrival2.opus"]="Thanks for picking me up!",
+["taxi_us/ava_chat1.opus"]="I moved here for the beaches. I stayed for the food.",
+["taxi_us/ava_chat2.opus"]="You know a good place for Cuban coffee?",
+["taxi_us/ava_rough1.opus"]="Whoa, easy on the brakes!",
+["taxi_us/ava_rough2.opus"]="Hey, I just got this shirt clean!",
+["taxi_us/ava_stop.opus"]="One more stop, if that's okay.",
+["taxi_us/ava_hurry.opus"]="Any chance we can make up some time?",
+["taxi_us/ava_bye1.opus"]="Right here is perfect. Thanks!",
+["taxi_us/ava_bye2.opus"]="You made my day. Take care!",
+["taxi_us/emma_arrival1.opus"]="Hey there! Mind if I crack the window?",
+["taxi_us/emma_arrival2.opus"]="Hi! You got here fast.",
+["taxi_us/emma_chat1.opus"]="I swear that same pink car's been behind us for miles.",
+["taxi_us/emma_chat2.opus"]="I think I left my sunglasses at the hotel. Again.",
+["taxi_us/emma_rough1.opus"]="Oh! A little slower, please!",
+["taxi_us/emma_rough2.opus"]="Wow, my coffee almost hit the ceiling!",
+["taxi_us/emma_stop.opus"]="Okay, next stop, please.",
+["taxi_us/emma_hurry.opus"]="I'm supposed to be there already!",
+["taxi_us/emma_bye1.opus"]="Thanks! Have a good one.",
+["taxi_us/emma_bye2.opus"]="Oh, this is it! Thank you so much.",
+["taxi_us/jenny_arrival1.opus"]="Hey! Thanks for pulling over.",
+["taxi_us/jenny_arrival2.opus"]="Morning or night, you guys always show up.",
+["taxi_us/jenny_chat1.opus"]="My sister says I should rent a car. Have you seen these drivers?",
+["taxi_us/jenny_chat2.opus"]="I could eat a whole key lime pie right now.",
+["taxi_us/jenny_rough1.opus"]="Hey, take it easy back there!",
+["taxi_us/jenny_rough2.opus"]="Careful! I've got eggs in this bag.",
+["taxi_us/jenny_stop.opus"]="Let's keep going. Just one more.",
+["taxi_us/jenny_hurry.opus"]="We're cutting it pretty close here.",
+["taxi_us/jenny_bye1.opus"]="Thanks for the lift! Stay cool.",
+["taxi_us/jenny_bye2.opus"]="Here we are. Have a great shift!",
+["taxi_us/michelle_arrival1.opus"]="Hi. Just give me a second to buckle up.",
+["taxi_us/michelle_arrival2.opus"]="Oh good, my feet are killing me.",
+["taxi_us/michelle_chat1.opus"]="My first apartment here cost less than my parking spot does now.",
+["taxi_us/michelle_chat2.opus"]="I used to know every shortcut in this town.",
+["taxi_us/michelle_rough1.opus"]="Please watch the road!",
+["taxi_us/michelle_rough2.opus"]="I'd like to get there in one piece.",
+["taxi_us/michelle_stop.opus"]="That's the first one. Let's head to the next.",
+["taxi_us/michelle_hurry.opus"]="I'd hate to miss my appointment.",
+["taxi_us/michelle_bye1.opus"]="Thanks, hon. You take care now.",
+["taxi_us/michelle_bye2.opus"]="This'll do nicely. Thank you!",
+["taxi_us/aria_arrival1.opus"]="Hi there. I appreciate you coming out here.",
+["taxi_us/aria_arrival2.opus"]="Hey, is this my ride? Great.",
+["taxi_us/aria_chat1.opus"]="My phone's at one percent. Perfect timing.",
+["taxi_us/aria_chat2.opus"]="They keep building condos. Where's everybody gonna park?",
+["taxi_us/aria_rough1.opus"]="Hey! Watch it!",
+["taxi_us/aria_rough2.opus"]="Easy! I get carsick.",
+["taxi_us/aria_stop.opus"]="All right, on to the next one.",
+["taxi_us/aria_hurry.opus"]="How are we doing on time?",
+["taxi_us/aria_bye1.opus"]="Thanks. Good luck out there!",
+["taxi_us/aria_bye2.opus"]="That's my stop. Thanks for the ride.",
+["taxi_us/guy_arrival1.opus"]="Hey, thanks for stopping.",
+["taxi_us/guy_arrival2.opus"]="Man, am I glad to see you.",
+["taxi_us/guy_chat1.opus"]="Do the lights on this street ever turn green?",
+["taxi_us/guy_chat2.opus"]="I finally got a day off, and I'm spending it running errands.",
+["taxi_us/guy_rough1.opus"]="Whoa! Watch the road, buddy!",
+["taxi_us/guy_rough2.opus"]="Hey, this ain't a race!",
+["taxi_us/guy_stop.opus"]="That's one down. Let's roll.",
+["taxi_us/guy_hurry.opus"]="Think we're gonna make it on time?",
+["taxi_us/guy_bye1.opus"]="Thanks, man. Have a good one!",
+["taxi_us/guy_bye2.opus"]="Here's good. Appreciate it!",
+["taxi_us/andrew_arrival1.opus"]="Hey there. How's your shift going?",
+["taxi_us/andrew_arrival2.opus"]="Thanks for coming. I'm all set.",
+["taxi_us/andrew_chat1.opus"]="I almost bought a scooter. Then I saw the traffic.",
+["taxi_us/andrew_chat2.opus"]="There's a little diner near the water. Best pancakes in town.",
+["taxi_us/andrew_rough1.opus"]="Whoa, take it down a notch!",
+["taxi_us/andrew_rough2.opus"]="Can you go easy on those turns?",
+["taxi_us/andrew_stop.opus"]="Next stop when you're ready.",
+["taxi_us/andrew_hurry.opus"]="We don't have a lot of time left.",
+["taxi_us/andrew_bye1.opus"]="That's the spot. Thanks a lot.",
+["taxi_us/andrew_bye2.opus"]="Thanks for getting me here. See you around!",
+["taxi_us/brian_arrival1.opus"]="Hey, how's it going?",
+["taxi_us/brian_arrival2.opus"]="All right, let's get moving.",
+["taxi_us/brian_chat1.opus"]="Every time I visit, there's a new highway.",
+["taxi_us/brian_chat2.opus"]="I've been on my feet since five. This seat feels amazing.",
+["taxi_us/brian_rough1.opus"]="Oh, come on! Easy!",
+["taxi_us/brian_rough2.opus"]="You trying to spill my drink?",
+["taxi_us/brian_stop.opus"]="Okay, one more and we're done.",
+["taxi_us/brian_hurry.opus"]="I'm running a little late here.",
+["taxi_us/brian_bye1.opus"]="Thanks for the ride, boss.",
+["taxi_us/brian_bye2.opus"]="Yep, right here. Thanks!",
+["taxi_us/roger_arrival1.opus"]="Hey! Just in time.",
+["taxi_us/roger_arrival2.opus"]="Good to see a cab around here.",
+["taxi_us/roger_chat1.opus"]="I drove a cab for a summer. Never forgot my first fare.",
+["taxi_us/roger_chat2.opus"]="Used to be you could fish right off that bridge.",
+["taxi_us/roger_rough1.opus"]="Steady there, pal!",
+["taxi_us/roger_rough2.opus"]="I think I felt every bump on that one.",
+["taxi_us/roger_stop.opus"]="We're halfway there. Keep going.",
+["taxi_us/roger_hurry.opus"]="Clock's ticking, my friend.",
+["taxi_us/roger_bye1.opus"]="Much obliged. Drive safe!",
+["taxi_us/roger_bye2.opus"]="This is me. Thanks, partner.",
+["taxi_us/eric_arrival1.opus"]="Hi. Thanks for waiting.",
+["taxi_us/eric_arrival2.opus"]="Hey, I'm ready when you are.",
+["taxi_us/eric_chat1.opus"]="I should've worn something lighter today.",
+["taxi_us/eric_chat2.opus"]="I'm meeting somebody I haven't seen in ten years. Kinda nervous.",
+["taxi_us/eric_rough1.opus"]="Hey, can we slow down a little?",
+["taxi_us/eric_rough2.opus"]="Whoa! That was close!",
+["taxi_us/eric_stop.opus"]="All right, let's head to the last stop.",
+["taxi_us/eric_hurry.opus"]="Can we pick up the pace a bit?",
+["taxi_us/eric_bye1.opus"]="Perfect. Thanks for your time.",
+["taxi_us/eric_bye2.opus"]="That's it. Enjoy the rest of your day!",
+}
 local function silence()
  if voiceId and vise.audio and vise.audio.stop then pcall(vise.audio.stop,voiceId) end
  voiceId=nil
 end
 local function speak(t,event,urgent)
  local audio=vise.audio
+ if event~="pickup" and (S.cfg.passenger_volume==0 or ((event=="chat" or event=="@chat" or event=="@speed" or event=="@detour" or event=="@brake" or event=="@regular") and not S.chance(S.cfg.passenger_rate))) then return end
  if VOICE_VOLUME<=0 or not audio or not audio.play_at then return end
  if event=="pickup" and not DISPATCH_RADIO then return end
  if voiceId then
@@ -1261,8 +1564,9 @@ local function speak(t,event,urgent)
   event..=tostring(rotate(name..event,2))
  end
  local path=if event:sub(1,1)=="@" then "taxi_living/"..name.."_"..event:sub(2)..".opus" else "taxi_us/"..name.."_"..event..".opus"
- local ok,id=pcall(audio.play_at,path,0,0,0,{volume=math.clamp(VOICE_VOLUME,0,1)})
+ local ok,id=pcall(audio.play_at,path,0,0,0,{volume=S.cfg.passenger_volume/100})
  if ok and type(id)=="number" then voiceId=id
+  t.sub=S.subs[path:lower()];t.subLeft=5
  elseif not voiceWarning then
   voiceWarning=true;vise.log("[taxi-leonida-service] Audio unavailable; check scripts/"..path)
  end
@@ -1318,10 +1622,12 @@ local function nextContract(t,origin)
  local forced=TEST_MODE and modes[TEST_RANK]~=nil
  if forced then rank=TEST_RANK end
  resetMeter(t)
+ t.escaped=nil;t.chasing=nil;t.heat=nil;t.returnTaxi=nil
  if forced and profile.done==0 then t.band=1 end
  t.kind=if forced and profile.done==0 then 0 else assignment(rank,profile.done);t.changed=false;t.attempted=false;t.extra=0;t.deadline=nil
  t.level=table.clone(modes[rank]); t.rank=rank
  if t.kind~=1 then t.level.stops=1;if rank==4 then t.level.name="tier_express" end end
+ t.premium=profile.reviews>=5 and profile.stars>=4.8*profile.reviews and S.chance(25)
  t.walkOrigin=nil;t.signal=false;t.offer=nil;t.place=nil;t.zone=nil;t.preview=nil;t.lastMarker=nil
 
 
@@ -1330,17 +1636,22 @@ local function nextContract(t,origin)
  if not a then return false end
  t.pick,t.heading,t.target=a,heading,nil
  t.seatGap=0;t.friendGap=0;t.reboarded=false;t.recovering=false;t.seatedFor=0
- t.ambient=false;t.ambientSeen=nil;t.stats=nil;t.searchZone=nil;t.failedArea=nil;t.searchStarted=nil;t.noGuideUntil=nil;t.lastReject=nil
+ t.ambient=false;t.ambientSeen=nil;t.stats=nil;t.searchZone=nil;t.failedArea=nil;t.searchStarted=t.shift.age;t.noGuideUntil=nil;t.lastReject=nil
  t.siteTries=0;t.poll=0;t.drift=0;t.queueRetries=0;t.seatRetry=false;t.curbGrace=false
  t.phase="prepare";t.time=0;t.hold=0;t.waitBonus=0;t.stage=0;t.comfort=100;t.rawDistance=0;t.seat=nil;t.lost=0;t.sample=0
  t.max=12; t.lastSample=nil; t.grace=0
- brief(t,tr("looking"))
+ t.shift.booking=(t.shift.booking or 0)+1
+ t.searchZone=a
+ gps(a,true)
+ brief(t,"Centrale #"..t.shift.booking.." : RDV provisoire à "..math.round(distance(origin,a)).." m — recherche en cours")
  return true
 end
 local function retry(t,text,failed)
  clearRider(t); gps(nil); objective(nil)
+ t.searchZone=nil;t.stationLine=nil;t.radioLeft=0;t.sub=nil;t.subLeft=0;t.event=nil
  if failed then
   profile.streak=0;profile.failed+=1;t.shift.failed+=1
+  profile.safe=0
   if t.stage>0 and t.phase=="ride" then profile.stars+=2;profile.reviews+=1 end
   save()
  end
@@ -1367,6 +1678,7 @@ local function chooseLeg(t)
  if t.kind==1 and t.stage==0 then return math.random(170,320) end
  if t.kind==5 and t.stage==1 and t.rank~=5 then return t.level.leg end
  t.band=((t.band or math.random(0,3))%4)+1
+ if S.cfg.trip_style==2 then t.band=1 elseif S.cfg.trip_style==3 or t.premium then t.band=4 end
  return lengths[t.rank][t.band]
 end
 local function recent(t,at)
@@ -1729,6 +2041,7 @@ local function probePlan(t,at)
   if dest then t.dropPlan={at=dest,road=road,lateral=lateral,heading=heading,walk=walk,origin=at,stamp=t.time};return end
   if t.routeTries<4 then return end
   t.kind=0;t.level.stops=1
+  if t.event=="group" then t.event=nil;t.groupDirect=true end
   if t.rank==4 then t.level.name="tier_express" end
   startPlan(t);t.routeTries=1
   vise.log("[taxi] No friend curb: direct fare")
@@ -1804,7 +2117,15 @@ local function prepareFriend(t)
  local spot=t.dropPlan.walk
  if not t.friendRequest then
   t.friendSeat=findSeat(t)
-  if not t.friendSeat or not spot or distance(t.carPos,spot)<100 or closest(spot,6) then return false end
+  if not t.friendSeat or not spot or distance(t.carPos,spot)<100 then return false end
+  local f=closest(spot,6)
+  if f then
+   if f==t.p or f==t.rider or not alive(f) or valid(vehicle(f)) or not Dispatch.civilians[model(f)] then return false end
+   if n("ENTITY::IS_ENTITY_A_MISSION_ENTITY","h->b",f)~=false or n("PED::IS_PED_A_PLAYER","h->b",f)~=false or n("PED::IS_PED_ON_FOOT","h->b",f)~=true or n("ENTITY::IS_ENTITY_VISIBLE","h->b",f)~=true or n("PED::IS_PED_FLEEING","h->b",f)~=false or n("PED::IS_PED_RAGDOLL","h->b",f)~=false or n("PED::IS_PED_IN_COMBAT","h,h->b",f,t.p)~=false or speed(f)>2.3 then return false end
+   n("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",f,true,false)
+   if n("ENTITY::IS_ENTITY_A_MISSION_ENTITY","h->b",f)~=true then return false end
+   t.friend=f;calmEvents(f,true);optional("TASK::TASK_STAND_STILL","h,i32->",f,150000);vise.log("[taxi] friend ambient");return true
+  end
   t.friendHash=hash(CLIENTS[if hash(CLIENTS[1])==t.riderHash then 2 else 1])
   if not optional("STREAMING::REQUEST_MODEL","u64->",t.friendHash) then return false end
   t.friendRequest=true;return nil
@@ -1812,33 +2133,28 @@ local function prepareFriend(t)
  if not t.friendPending then
   if not n("STREAMING::HAS_MODEL_LOADED","u64->b",t.friendHash) then return nil end
   if closest(spot,6) then return false end
+  t.friendAttempts=(t.friendAttempts or 0)+1
   local ok,result=optional("VISE::_CREATE_PED","u64,v3,f32->i32",t.friendHash,spot.x,spot.y,spot.z,t.dropPlan.heading)
-  if not ok or result==-1 then return false end
-  if result==1 then t.friendPending=true end
+  if ok and result==0 and t.friendAttempts<3 then return nil end
+  if not ok or result~=1 then
+   vise.log("[taxi] friend creation refused: "..tostring(result));return false
+  end
+  t.friendPending=true
   return nil
  end
  local f=closest(spot,4)
  if not f or f==t.p or f==t.rider or not alive(f) or model(f)~=t.friendHash then return nil end
+ if valid(vehicle(f)) or n("PED::IS_PED_A_PLAYER","h->b",f)~=false then return false end
  t.friend=f;t.friendPending=nil
- n("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",f,true,true);calmEvents(f,true)
+ n("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",f,true,false)
+  if n("ENTITY::IS_ENTITY_A_MISSION_ENTITY","h->b",f)~=true then t.friend=nil;return false end
+  calmEvents(f,true)
  optional("ENTITY::SET_ENTITY_VISIBLE","h,b->",f,true)
  optional("ENTITY::SET_ENTITY_ALPHA","h,i32,b->",f,255,false)
  optional("TASK::TASK_STAND_STILL","h,i32->",f,150000)
  optional("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED","u64->",t.friendHash);t.friendRequest=nil
  return true
 end
-local function depart(t,at)
- if t.time<t.poll then return end
- t.poll=t.time+.12
- if not t.dropPlan then
-  probePlan(t,at)
-  if not t.dropPlan then
-   if t.time==0 then brief(t,tr("search_dropoff")) end
-   t.poll=t.time+(if t.time<2 then .08 elseif t.time<5 then .2 else .5)
-   return
-  end
- end
-
 function Life.text(fr,en) return if activeLocale=="fr" then fr else en end
 function Life.say(t,event)
  local l=t.life
@@ -1857,8 +2173,8 @@ function Life.open(t)
  t.life=l
  l.quiet=t.person==6 or t.person==10;l.talk=t.person==1 or t.person==7
  local roll=rotate("lifeRequests",5)
- l.runner=not calmPassengers and t.kind==0 and t.shift.done>=1 and profile.done>=2 and rotate("lifeRunner",8)==8
- if t.kind~=4 and not l.runner then
+ l.runner=t.event=="runner"
+ if not t.event and t.kind~=4 and not l.runner then
   if roll==1 then
    local ok,r=optional("AUDIO::GET_PLAYER_RADIO_STATION_INDEX","->i32")
    if ok and type(r)=="number" and r>=0 then l.station=r;l.request="radio" else l.request="calm" end
@@ -1881,7 +2197,7 @@ function Life.ped(t,p,at,k,dt)
  local c,e=optional("PED::IS_PED_RAGDOLL","h->b",h)
  local dead,source=false,nil
  if not alive(h) then dead,source=optional("PED::GET_PED_SOURCE_OF_DEATH","h->h",h) end
- if (a and b and c and e) or (dead and source==t.v) then l.rough=true;Life.say(t,"ped");l.scan=4 end
+ if (a and b and c and e) or (dead and source==t.v) then t.pedHit=true;l.rough=true;Life.say(t,"ped");l.scan=4 end
 end
 function Life.tick(t,at,k,dt)
  local l=t.life;if not l then return end
@@ -1913,14 +2229,30 @@ function Life.label(l)
  return l.name:sub(1,1):upper()..l.name:sub(2)..(if l.loyalty>0 then Life.text(" · Fidèle"," · Regular") else "")..(if l.loyalty+l.reward>0 then " +$"..(l.loyalty+l.reward) else "")
 end
 
+local function depart(t,at)
+ if t.time<t.poll then return end
+ t.poll=t.time+.12
+ if not t.dropPlan then
+  probePlan(t,at)
+  if not t.dropPlan then
+   if t.time==0 then brief(t,tr("search_dropoff")) end
+   t.poll=t.time+(if t.time<2 then .08 elseif t.time<5 then .2 else .5)
+   return
+  end
+ end
+
  if t.kind==1 and t.stage==0 and not t.friend then
   local ready=if t.time>=4 then false else prepareFriend(t)
   if ready==nil then t.poll=t.time+.08;return end
   if not ready then
+   if t.event=="group" and not t.friendPending and (t.friendAttempts or 0)<3 and t.friendTries<3 and t.time<4 and t.friendSeat then
+    t.friendTries+=1;clearFriend(t);startPlan(t);t.poll=t.time+.25;vise.log("[taxi] friend replan "..t.friendTries);return
+   end
    clearFriend(t);t.kind=0;t.level.stops=1
+   if t.event=="group" then t.event=nil end
    if t.rank==4 then t.level.name="tier_express" end
    startPlan(t);t.poll=t.time
-   vise.log("[taxi] Friend unavailable: planning a direct fare instead")
+   vise.log("[taxi] Friend unavailable: planning a direct fare instead");t.groupDirect=true
    return
   end
  end
@@ -1945,11 +2277,111 @@ end
  openLeg(t,at,dest);quote(t)
  t.phase="ride"
  brief(t,tr("dropoff_instructions",t.stage,t.level.stops,t.max))
- if t.kind==4 and t.stage==t.level.stops then
+ if t.groupDirect then hint(Life.text("Ami indisponible : trajet direct","Friend unavailable: direct trip"));t.groupDirect=nil
+ elseif t.kind==4 and t.stage==t.level.stops then
   t.deadline=math.floor(t.max*.72);Life.say(t,"rush");t.rushed=true
   hint(trip()[4].."   +$65 / "..t.deadline.." s")
  elseif t.stage==1 and (t.kind==1 or t.kind==2 or t.kind==5) then hint(trip()[t.kind])
  elseif t.stage==2 and t.kind==5 then hint(trip()[9]) end
+ if t.stage==1 and t.event then S.begin(t) end
+end
+S.text=Life.text
+S.keys=string.split('pickup night rain vip escape medical drunk bag tail star date gift mug group',' ')
+S.lines={
+ en='Pickup on map|Night rates|Rain surcharge|Priority client|Bank robber: quick drop|Medical rush|Drunk: smooth ride|Lost bag: round trip|Virtual tail: keep 15-90m|Luna Vale: avoid cameras|Dinner date|Big tip: comfort 95%|Hold-up: stop safely|Group: two stops',
+ fr='Client sur la carte|Tarif de nuit|Majoration pluie|Client prioritaire|Braqueur : dépose express|Urgence médicale|Ivre : conduite douce|Sac oublié : aller-retour|Filature virtuelle : 15-90 m|Luna Vale : éviter les photos|Rendez-vous galant|Généreux : confort 95 %|Agression : arrêt prudent|Groupe : deux arrêts',
+ de='Abholung|Nachttarif|Regenzuschlag|Priorität|Bankräuber: schnell|Notfall|Betrunken: sanft|Tasche: zurück|Verfolgung 15-90 m|Luna: keine Fotos|Verabredung|Trinkgeld 95%|Überfall: anhalten|Zwei Stopps',
+ it='Ritiro|Tariffa notte|Pioggia|Priorità|Rapinatore: presto|Emergenza|Ubriaco: piano|Borsa: ritorno|Segui 15-90 m|Luna: niente foto|Appuntamento|Mancia 95%|Rapina: fermati|Due fermate',
+ ['es-ES']='Recogida|Tarifa nocturna|Lluvia|Prioridad|Atracador: rápido|Urgencia|Borracho: suave|Bolsa: volver|Seguir 15-90 m|Luna: sin fotos|Cita|Propina 95%|Atraco: para|Dos paradas',
+ ['pt-BR']='Embarque|Tarifa noturna|Chuva|Prioridade|Assaltante: rápido|Emergência|Bêbado: devagar|Bolsa: voltar|Seguir 15-90 m|Luna: sem fotos|Encontro|Gorjeta 95%|Assalto: pare|Duas paradas',
+ pl='Odbiór|Taryfa nocna|Deszcz|Priorytet|Rabuś: szybko|Alarm medyczny|Pijany: spokojnie|Torba: powrót|Śledź 15-90 m|Luna: bez zdjęć|Randka|Napiwek 95%|Napad: stań|Dwa postoje',
+ ru='Посадка|Ночной тариф|Дождь|Приоритет|Грабитель: быстрее|Срочно к врачу|Пьяный: плавно|Сумка: обратно|Слежка 15-90 м|Луна: без фото|Свидание|Чаевые 95%|Нападение: стой|Две остановки',
+ ja='迎車|夜間料金|雨天料金|優先|強盗：急行|救急|酔客：丁寧に|忘れ物：往復|追跡 15-90 m|ルナ：撮影回避|デート|チップ 95%|強盗：停車|二か所',
+ ko='승차|야간 요금|우천 요금|우선|강도: 급행|응급|취객: 부드럽게|가방: 왕복|추적 15-90 m|루나: 사진 금지|데이트|팁 95%|강도: 정차|두 정거장',
+ ['zh-CN']='接客|夜间费|雨天费|优先|劫匪：快走|急救|醉客：平稳|遗失包：往返|跟踪 15-90 m|露娜：避开相机|约会|小费 95%|抢劫：停车|两站',
+ ['zh-TW']='接客|夜間費|雨天費|優先|劫匪：快走|急救|醉客：平穩|遺失包：往返|跟蹤 15-90 m|露娜：避開相機|約會|小費 95%|搶劫：停車|兩站'}
+S.lines['es-MX']=S.lines['es-ES']
+function S.caption(key)
+ if key=="runner" then return S.text("Resquilleur","Fare dodger") end
+ if key=="escape" then return S.text("Chauffeur de braqueurs","Getaway driver") end
+ return string.split(S.lines[activeLocale] or S.lines.en,'|')[table.find(S.keys,key) or 1]
+end
+function S.radio(t,key)
+ if not DISPATCH_RADIO or not S.chance(S.cfg.radio_rate) then return end
+ t.stationLine='7 | '..S.caption(key);t.radioLeft=4
+ if S.cfg.radio_volume==0 or not vise.audio or not vise.audio.play_at then return end
+ silence();t.sub=nil;t.subLeft=0
+ local name=if rotate('dispatch190',2)==1 then 'michelle' else 'guy'
+ local ok,id=pcall(vise.audio.play_at,'taxi_dispatch/'..name..'_'..key..'.opus',0,0,0,{volume=S.cfg.radio_volume/100})
+ if ok and type(id)=='number' then voiceId=id end
+end
+function S.assign(t)
+ if t.assigned then return end
+ t.assigned=true
+ local ok,h=optional("CLOCK::GET_CLOCK_HOURS","->i32");if not ok or type(h)~='number' then h=12 end
+ local wet,rain=optional("MISC::GET_RAIN_LEVEL","->f32")
+ t.night=h>=22 or h<6;t.raining=wet and type(rain)=='number' and rain>.15
+ local rush=(h>=7 and h<10) or (h>=16 and h<19)
+ t.surge=(if t.night then 20 elseif rush then 15 else 0)+(if t.raining then 20 else 0)+(if t.zone:find('Airport') then 25 elseif t.zone:find('Beach') then 10 else 0)
+ t.mult*=1+t.surge/100
+ local rate=if S.qa then 100 else S.cfg.event_rate
+ if not S.chance(rate) then return end
+ local pool={}
+ if S.cfg.dishonest and not calmPassengers then table.insert(pool,'runner') end
+ if S.cfg.crime and not calmPassengers then table.insert(pool,'escape') end
+ table.insert(pool,'group')
+ local i=if t.shift and (S.qa or t.shift.lastStory) then ((table.find(pool,t.shift.lastStory or '') or 0)%#pool)+1 else math.random(#pool)
+ t.event=pool[i];if t.shift then t.shift.lastStory=t.event end
+ t.kind=if t.event=='group' then 1 else 0
+ t.level.stops=if t.kind==1 then 2 else 1
+ if t.rank==4 then t.level.name=if t.kind==1 then "tier_multi" else "tier_express" end
+ vise.log('[taxi] event='..t.event..' surge='..t.surge)
+end
+S.prizes={escape=250,group=45}
+function S.reward(t)
+ local e=t.event
+ local win=(e=='escape' and t.escaped) or (e=='group' and t.stage>=2 and t.friend~=nil)
+ return if win then S.prizes[e] else 0
+end
+function S.begin(t)
+ t.street=S.reward
+ if t.event=='runner' then quote(t);return end
+ if t.event=="group" then S.radio(t,t.event) end
+ quote(t)
+end
+function S.label(t)
+ local bonus=S.reward(t)+(t.extra or 0)
+ return S.caption(t.event)..(if bonus>0 then " +$"..bonus else "")
+end
+function S.pursuit(t,p,dt)
+ local w=wanted(p)
+ t.scanLaw=(t.scanLaw or 0)-dt
+ if t.scanLaw<=0 or t.lawStars~=w then
+  local ok,count=optional("LAW::_GET_NUM_LAW_PURSUERS","h->u32",p)
+  if not ok or type(count)~="number" or count<0 or count>255 then count=-1 end
+  if w~=t.lawStars or count~=t.lawCount then vise.log(string.format("[taxi] law %.1fs stars=%d pursuers=%d",t.time,w,count)) end
+  t.lawStars=w;t.lawCount=count;t.scanLaw=.5
+  if w>0 and count>0 then
+   if t.contact and t.time-t.contact>=2 then t.chasing=true end
+   t.contact=t.contact or t.time
+  else t.contact=nil end
+  if w>0 and not t.dispatchAsked and t.time<5 then
+   local found,id=optional("LAW::_GET_WANTED_INCIDENT_FOR_PED","h,i32,b->i32",p,0,false)
+   if found and type(id)=="number" and id>0 and not t.preIncident then
+    t.dispatchAsked=true
+    local sent=optional("LAW::_SET_INCIDENT_DISPATCH_ENABLED","i32,b->",id,true)
+    vise.log("[taxi] dispatch incident="..id.." sent="..tostring(sent))
+   end
+  end
+ end
+ if w>0 then t.heat=true;t.staleLaw=0;t.quietFor=0;return false end
+ -- Some builds retain assigned units after the wanted level clears.
+ if t.lawCount>0 and t.heat then
+  t.staleLaw=(t.staleLaw or 0)+dt
+  if t.staleLaw<5 then t.quietFor=0;return false end
+ end
+ t.quietFor=(t.quietFor or 0)+dt
+ return t.quietFor>=(if t.heat then 3 else 6)
 end
 local function pickupFailure(t,text)
  t.pickupFailures=(t.pickupFailures or 0)+1
@@ -2335,7 +2767,7 @@ function Dispatch.guide(t,at)
  end
  if t.shift.age<(t.noGuideUntil or 0) or t.shift.age-t.searchStarted<2 then return end
  t.noGuideUntil=t.shift.age+2
- local best,limit=nil,2500
+ local best,limit=nil,math.huge
  local function consider(q)
   local d=distance(at,q)
   if d>130 and d<limit and (not t.failedArea or distance(q,t.failedArea)>140) then best=q;limit=d end
@@ -2344,6 +2776,7 @@ function Dispatch.guide(t,at)
  if not best then
   consider(xyz(-2101.93,-5584.10,5.03));consider(xyz(-3068.38,-6568.96,3.94))
  end
+ if not best then consider(t.pick) end
  if best and gps(best,false) then
   t.searchZone=best
   vise.log(string.format("[taxi] search area %.0fm, not a confirmed pickup",limit))
@@ -2463,8 +2896,9 @@ end
 local function pay(t)
  -- Never retry a write with an uncertain result. On success, cash is booked before stats.
  if t.paid then return end
- t.paid=true
  local q=t.quote
+ if not q then endShift(tr("payment_unconfirmed"));return end
+ t.paid=true
  local reward,tip=q.cash,q.tip
  if TEST_MODE then
   settle(t,q);retry(t,"TEST  +$"..reward,false);return
@@ -2479,13 +2913,19 @@ local function pay(t)
  local gap=if delta then delta-reward else nil
  local status="OK"
  if not reported then status="FAILED"
+ elseif before==0 and after==0 and reported==reward and reward>0 then status="UNVERIFIED"
  elseif (gap and gap~=0) or (after and after~=reported) or (before and reported~=before+reward) then status="MISMATCH"
  elseif not delta then status="UNVERIFIED" end
  vise.log(id.." status="..status.." expected="..reward.." before="..tostring(before or "NA").." reported="..tostring(reported or "NA").." after="..tostring(after or "NA").." delta="..tostring(delta or "NA").." gap="..tostring(gap or "NA"))
- if status=="FAILED" or status=="MISMATCH" then endShift(tr("payment_unconfirmed"));return end
+ S.record(q,status)
+ if status=="FAILED" or status=="MISMATCH" then if q.new and status=="MISMATCH" then profile.awards=bit32.bor(profile.awards,q.new) end;save();endShift(tr("payment_unconfirmed"));return end
+ t.unverified=status=="UNVERIFIED"
  settle(t,q);save()
- if t.life and t.speaker then profile.regulars=profile.regulars or {};profile.regulars[t.speaker]=(profile.regulars[t.speaker] or 0)+1 end
- retry(t,tr("payment",reward,tip,t.comfort,profile.done,profile.earned),false)
+ if t.life and not t.life.runner and t.speaker then profile.regulars=profile.regulars or {};profile.regulars[t.speaker]=(profile.regulars[t.speaker] or 0)+1 end
+ local msg=if S.cfg.alerts then tr("payment",reward,tip,t.comfort,profile.done,profile.earned)..(if status=="OK" then " [OK]" else "") else "$"..reward
+ if status=="UNVERIFIED" then msg=S.text("Crédit non vérifié : vérifie le solde. Aucun nouvel essai.","Credit unverified. Check balance. No retry.") end
+ if status=="OK" and q.bonus and q.bonus>0 then msg..=" | "..table.concat(q.names,", ").." +$"..q.bonus;vise.log(id.." awards="..q.bonus) end
+ retry(t,msg,false)
 end
 local function taxiModel(m)
  return m==hash("stanierg2") or m==hash("minivan") or m==hash("allander") or m==hash("vivanite") or m==hash("granger")
@@ -2593,22 +3033,52 @@ local function tick(dt,action)
    session.storyFor=nil;session.lastSample=nil;session.sample=0
   end
  end
- if servicePressed and session then
+ if servicePressed and session and session.phase~="collect" then
   local shift=session.shift
+  if session.phase=="ride" and not session.paid then profile.streak=0;profile.failed+=1;profile.stars+=2;profile.reviews+=1;save() end
   if dirty then save() end
   endShift(tr("shift_end"));report=shift;report.left=14;flashTime=0;return
  end
  if report then return end
  local p=n("PLAYER::GET_PLAYER_PED","i32->h",0)
  local at=alive(p) and pos(p) or nil
- if servicePressed then
+ if servicePressed and not session then
   if not handleReset() then start(at and p,at) end
   return
  end
  local t=session
  if not t then return end
- t.shift.age+=dt
+ t.shift.age+=dt;t.subLeft=math.max(0,(t.subLeft or 0)-dt);t.radioLeft=math.max(0,(t.radioLeft or 0)-dt)
  if not at or p~=t.p or not alive(t.v) then endShift(tr("unavailable")); return end
+ if t.phase=="dispatch" and (t.returnTaxi or t.paid) then
+  t.waitLaw=wanted(p)>0
+  if t.waitLaw or vehicle(p)~=t.v or seat(t.v,-1)~=p then
+   if not t.pausedTaxi and (not t.paid or t.shift.age-(t.pauseStart or t.shift.age)>3) then hint(if t.waitLaw then S.text("Service en pause : sème la police.","Service paused: lose the police.") else S.text("Reviens au volant.","Return to the driver seat."));t.pausedTaxi=true end
+   t.pauseStart=t.pauseStart or t.shift.age;return
+  end
+  t.returnTaxi=nil;t.pausedTaxi=nil;t.pauseStart=nil;t.waitLaw=nil
+ end
+ if t.phase=="collect" then
+  t.time+=dt
+  local q=alive(t.rider) and pos(t.rider)
+  t.returnTaxi=true
+  if servicePressed or not q or t.time>=45 or distance(at,q)>125 then
+   S.record({cash=0},"EVADED");save();retry(t,S.text("Course impayée. Retour au taxi.","No payment. Return to your cab."),false);return
+  end
+  t.gap=distance(at,q);t.carPos=at
+  if t.time>=(t.followAt or 0) then
+   t.followAt=t.time+.25
+   if not nav.goal or distance(nav.goal,q)>1 then
+    if not nav.move(q) and not ownWaypoint then gps(q,true) end
+   end
+  end
+  if not valid(vehicle(p)) and math.abs(at.z-q.z)<=2 and t.gap<=4 and t.time>=1 then
+   optional("TASK::TASK_WANDER_STANDARD","h,f32,i32->",t.rider,1,0)
+   vise.log("[taxi] recovered wanted="..wanted(p));pay(t)
+  end
+  return
+ end
+
  if vehicle(p)~=t.v or seat(t.v,-1)~=p then
   t.lost=(t.lost or 0)+dt
   if t.lost>5 then endShift(tr("driver_left")) end
@@ -2616,6 +3086,18 @@ local function tick(dt,action)
  end
  t.lost=0
  if t.phase=="ride" and t.life then Life.ped(t,p,pos(t.v) or at,speed(t.v),dt) end
+ if t.phase=="police" then
+  t.carPos=at;t.time+=dt
+  if not alive(t.rider) or vehicle(t.rider)~=t.v or t.time>=t.max then
+   retry(t,S.text("Fuite interrompue","Getaway interrupted"),false);t.returnTaxi=true;return
+  end
+  if not S.pursuit(t,p,dt) then return end
+  gps(nil);vise.log("[taxi] pursuit confirmed="..tostring(t.chasing==true))
+  t.radioLeft=0
+  if t.chasing then t.escaped=true;hint(S.text("Police semée ! Rejoins la planque. +$250","Police evaded! Drive to the hideout. +$250"))
+  else t.event=nil;hint(S.text("Pas de poursuite confirmée : trajet normal, sans prime.","No pursuit confirmed: normal fare, no bonus.")) end
+  routing(t);depart(t,at);return
+ end
  if wanted(p)>0 then endShift(tr("police_lost")); if profile.streak>0 then profile.streak=0;save() end; return end
  local v=t.v; local k=speed(v); at=pos(v) or at;t.carPos=at
  nav.watch(dt)
@@ -2640,6 +3122,19 @@ local function tick(dt,action)
    end
    if not t.reboarded then speak(t,"arrival",true) end
    t.health=n("VEHICLE::GET_VEHICLE_BODY_HEALTH","h->f32",v)
+   if t.event=="escape" and not t.escaped then
+    gps(nil);t.phase="police";t.time=0;t.max=240
+    t.contact=nil;t.lawCount=nil;t.lawStars=nil;t.scanLaw=0;t.quietFor=0;t.dispatchAsked=nil;t.staleLaw=0;t.radioLeft=0
+    local known,id=optional("LAW::_GET_WANTED_INCIDENT_FOR_PED","h,i32,b->i32",p,0,false)
+    t.preIncident=not known or type(id)~="number" or id>0
+    local ok=false
+    if not t.preIncident then ok=optional("PLAYER::SET_PLAYER_WANTED_LEVEL","h,i32->",p,2) end
+    vise.log("[taxi] wanted request="..tostring(ok))
+    if not ok then
+     t.event=nil;routing(t);depart(t,at);hint(S.text("Intervention indisponible : trajet direct","Dispatch unavailable: direct trip"));return
+    end
+    S.radio(t,"escape");hint(S.text("Braquage : sème la police !","Getaway: lose the police!"));return
+   end
    routing(t);depart(t,at);return
   end
   t.seatedFor=0
@@ -2672,7 +3167,7 @@ local function tick(dt,action)
   elseif t.phase=="ambient" then
    Dispatch.scanReport(t)
    if t.modelRequested then optional("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED","u64->",t.riderHash);t.modelRequested=false end
-   local q,h=point(at,185,nil,PICKUP_MIN_DISTANCE)
+   local q,h=point(at,if t.round>1 then 125 else 185,nil,PICKUP_MIN_DISTANCE)
    if q then
     t.pick=q;t.heading=h;t.phase="prepare";t.siteTries=0;t.queueRetries=0;t.time=0;t.max=12;t.poll=0
     vise.log("[taxi] retry creation on nearby road")
@@ -2683,6 +3178,7 @@ local function tick(dt,action)
   else retry(t,tr("timeout"),true) end
   return
  end
+ if t.searchZone and (t.phase=="prepare" or t.phase=="model") then Dispatch.guide(t,at) end
  if t.phase=="prepare" then
   if t.time<t.poll then return end
   local spawn,head=curb(t,at)
@@ -2717,6 +3213,7 @@ local function tick(dt,action)
   local group=if t.templates[t.templateTry]:sub(1,4)=="a_f_" then "f" else "m"
   t.speaker=cast[group][rotate(group,#cast[group])]
   vise.log(string.format("[taxi] template ready %s after %.2fs",t.riderHash,t.time))
+  if t.searchZone then gps(nil);t.searchZone=nil end
   t.phase="spawn";t.time=0;t.max=14;t.poll=0
   vise.log("[taxi-leonida-service] Création client acceptée : "..t.riderHash)
  elseif t.phase=="spawn" or t.phase=="ambient" then
@@ -2783,6 +3280,8 @@ local function tick(dt,action)
   optional("TASK::TASK_STAND_STILL","h,i32->",rider,math.ceil(t.max*1000))
   if not gps(t.spawn or t.pick,true) then endShift(tr("pickup_cancelled"));return end
   t.zone=Dispatch.zone(t.pick)
+  S.assign(t)
+  if S.qa then vise.log("[taxi] QA mission="..tostring(t.event)) end
   startPlan(t);t.lastMarker=t.spawn
   local rough=t.radius
   if t.kind~=1 and t.kind~=5 then
@@ -2794,7 +3293,7 @@ local function tick(dt,action)
   end
   vise.log("[taxi] dispatch: "..t.zone.." "..(t.offer or "multi"))
   brief(t,tr("pickup_ready",tr(t.level.name),t.rank,profile.streak))
-  speak(t,"pickup",true)
+  S.radio(t,if t.premium then "vip" elseif t.raining then "rain" elseif t.night then "night" else "pickup")
  elseif t.phase=="waiting" then
   if not alive(t.rider) then pickupFailure(t,tr("npc_gone"));return end
   if not t.preview and t.kind~=1 and t.kind~=5 and t.routeTries<3 and t.time>=t.planPoll then
@@ -2842,12 +3341,20 @@ local function tick(dt,action)
   if not alive(t.friend) then retry(t,tr("npc_gone"),false);return end
   if k>2.5 or distance(at,t.park)>6 then retry(t,tr("board_failed"),true);return end
   if seat(v,t.friendSeat)==t.friend and vehicle(t.friend)==v then
-   t.extra=50;routing(t);depart(t,at);speak(t,"stop",true);hint(trip()[10].." +$50")
+   t.friendReply=t.event=="group";t.extra=50
+   vise.log("[taxi] friend boarded");routing(t);depart(t,at);speak(t,"stop",true)
+   hint(trip()[10].." +$"..(t.extra+(if t.event=="group" then S.prizes.group else 0)))
   end
  elseif t.phase=="ride" then
   if not checkPassengers(t,at,k,dt) then return end
   if t.friend and t.stage==1 and not alive(t.friend) then retry(t,tr("npc_gone"),false);return end
   track(t,at,k,dt)
+  if t.friendReply and t.stage==2 and t.time>=4 and t.friend and vehicle(t.friend)==t.v then
+   local original=t.speaker
+   local voices=cast[Dispatch.civilians[model(t.friend)] or 'f']
+   t.speaker=if original==voices[1] then voices[2] else voices[1]
+   speak(t,"arrival",false);t.speaker=original;t.friendReply=nil
+  end
   local health=n("VEHICLE::GET_VEHICLE_BODY_HEALTH","h->f32",v)
   -- Body health may be exposed in normalized units or thousandths.
   local scale=if t.health>1.5 then 1000 else 1
@@ -2907,6 +3414,7 @@ local function tick(dt,action)
   local progress=((at.x-plan.road.x)*math.cos(plan.heading)+(at.y-plan.road.y)*math.sin(plan.heading))/plan.lateral
   t.hold=if distance(at,t.target)<=5 and progress>=0.5 and k<1 then t.hold+dt else 0
   if t.hold<1 then return end
+
   if t.kind==1 and t.stage==1 then
    if not alive(t.friend) then retry(t,tr("npc_gone"),false);return end
    if valid(seat(v,t.friendSeat)) then t.friendSeat=findSeat(t) end
@@ -2925,13 +3433,20 @@ local function tick(dt,action)
  elseif t.phase=="exit" then
   if not alive(t.rider) then retry(t,tr("npc_gone"),false);return end
   if k>2.5 or distance(at,t.target)>16 then retry(t,tr("dropoff_interrupted"),true);return end
-  if t.friend and (not alive(t.friend) or seat(v,t.friendSeat)==t.friend or vehicle(t.friend)==v) then return end
+  if t.friend and not alive(t.friend) then retry(t,tr("npc_gone"),false);return end
+  if t.friend and (seat(v,t.friendSeat)==t.friend or vehicle(t.friend)==v) then return end
   if seat(v,t.seat)~=t.rider and vehicle(t.rider)~=v then
    if t.life and t.life.runner then
     Life.say(t,"runner")
-    if alive(t.rider) then optional("TASK::TASK_FLEE_PED","h,h,i32,u64->",t.rider,p,0,0) end
+    if optional("TASK::TASK_FLEE_PED","h,h,i32,u64->",t.rider,p,0,0) then
+      t.phase="collect";t.time=0;t.max=45;t.carPos=at
+      local q=pos(t.rider);if q then t.gap=distance(at,q);gps(q,true) end
+      hint(S.text("Approche à pied, sans frapper.","Catch up on foot. No fighting."));return
+    end
     vise.log("[taxi] fare evasion: no wallet transaction")
+    S.record({cash=0},"EVADED");save()
     retry(t,Life.text("Client parti sans payer !","Fare dodger!"),false);return
+
    end
    optional("TASK::TASK_WANDER_STANDARD","h,f32,i32->",t.rider,1,0)
    if t.friend then optional("TASK::TASK_WANDER_STANDARD","h,f32,i32->",t.friend,1,0) end
@@ -2959,7 +3474,7 @@ local phaseIndex={friendBoard=15,stepOut=12,errand=13,returning=14,waiting=2,boa
 local function state(t)
  local l=labels[activeLocale] or labels.en
  local i=if t.lost>0 then 10 else phaseIndex[t.phase] or 1
- local seconds=if i==10 then 5-t.lost elseif t.phase=="dispatch" then t.max-t.time elseif i==2 or i==5 or i==7 or i==13 then t.max-t.time else nil
+ local seconds=if i==10 then 5-t.lost elseif t.phase=="dispatch" then t.max-t.time elseif t.phase=="collect" or t.phase=="police" or i==2 or i==5 or i==7 or i==13 then t.max-t.time else nil
  local left=seconds and math.max(0,math.ceil(seconds))
  local clock=left and string.format("%02d:%02d",math.floor(left/60),left%60) or "--:--"
  local dest=if i==2 then t.pick elseif i==5 then t.target elseif i==1 then t.searchZone else nil
@@ -2967,6 +3482,14 @@ local function state(t)
  local dist=if not meters then "" elseif meters>=1000 then string.format("%.1f km",meters/1000) else string.format("%.0f m",meters)
  local stage=if i==5 then string.format("  %d/%d",t.stage,t.level.stops) else ""
  local action=if i==5 and meters and meters>35 then "GPS" else l[i]
+ if t.phase=="dispatch" and t.pauseStart then
+  action=if t.waitLaw then S.text("Sème la police","Lose the police") else l[10];clock="--:--";seconds=nil
+ elseif t.phase=="collect" then
+  action=S.text("Rattrape-le à pied (4 m)","Catch up on foot (4 m)");dist=if t.gap then math.round(t.gap).." m" else ""
+ elseif t.phase=="police" and i~=10 then
+  action=if t.chasing then S.text("Sème la police","Lose the police") elseif t.heat and t.lawStars==0 then S.text("Reste discret","Stay out of sight") else S.text("Évite la police","Avoid the police")
+  if t.lawCount and t.lawCount>=0 and t.lawStars>0 then dist=S.text("Unités : ","Units: ")..t.lawCount end
+ end
  if t.searchZone and i==1 then
   action=if activeLocale=="fr" then "Zone de recherche GPS" elseif activeLocale=="en" then "Search area GPS" else l[1].." GPS"
  end
@@ -3004,13 +3527,14 @@ local function drawPanel(scale,font)
  if w<400 or h<520 then return end
  local t=session
  local note=flashTime>0 and flash or nil
- if t and t.result then note=nil end
+ if t and (t.radioLeft or 0)>0 then note=t.stationLine end
+ if t and t.result and not t.pausedTaxi and not t.unverified then note=nil end
  if not t and not note and not report then hudAge=0;return end
  local _,fh=measure("TAXI")
  if not fh or fh<=0 then return end
  local s=math.max(scale,fh/19)
  local width=math.min(w-32,math.max(342*s,fh*22))
- local x,y=math.max(8,w-width-math.min(0.035*w,64)),h*.065
+ local x,y=8+math.max(0,w-width-16)*S.cfg.hud_x/100,8+math.max(0,h-426*s-16)*S.cfg.hud_y/100
  local pad=15*s;local inner=width-2*pad
  local function box(a,b,c,d,col,alpha,r)
   if c>0 then ui.draw_rect(x+a,y+b,c,d,col[1],col[2],col[3],alpha or 1,r or 0) end
@@ -3031,7 +3555,13 @@ local function drawPanel(scale,font)
   end
   table.insert(rows,line);return rows
  end
- local rows=note and wrap(note) or {}
+ local rows={}
+ if t and t.person and not t.result then
+  if t.event then table.insert(rows,"MISSION : "..S.caption(t.event)) end
+  if t.sub and (t.subLeft or 0)>0 then for _,v in ipairs(wrap(S.text("Passager : ","Passenger: ")..t.sub)) do table.insert(rows,v) end end
+ end
+ if note then for _,v in ipairs(wrap(note)) do table.insert(rows,v) end end
+ if #rows>0 then note=note or "" end
  local wds=words()
  local function pair(row,left,right,color)
   local limit=inner-measure(right)-8*s
@@ -3082,10 +3612,17 @@ local function drawPanel(scale,font)
  if t then
   local action,clock,dist,sec,index,l=state(t)
   local tint=if index==7 then mint elseif sec and sec<=10 then red elseif sec and sec<=20 then gold else white
+  local compass=nil
+  if ownWaypoint and nav.goal and t.carPos and (nav.manual or nav.pending or nav.missing) then
+   local angle=math.atan2(nav.goal.x-t.carPos.x,nav.goal.y-t.carPos.y)
+   compass=({'N','NE','E','SE','S','SW','W','NW'})[1+math.floor(angle*4/math.pi+.5)%8]
+  end
   local title=badge.."  /  "..tr(t.level.name).."  "..t.rank.."/5"
-  if measure(title)+measure("["..controls.label.."] "..l[11])+pad>inner then title=badge.."  /  "..t.rank.."/5" end
+  local shortcut="["..controls.label.."] "..(if t.phase=="collect" then S.text("Abandon","Give up") else l[11])
+  if compass then title=badge.."  /  CAP "..compass end
+  if measure(title)+measure(shortcut)+pad>inner then title=if compass then compass else badge end
   text(pad,10*s,title,gold)
-  text(width-pad,10*s,"["..controls.label.."] "..l[11],dim,true)
+  text(width-pad,10*s,shortcut,dim,true)
   local a=pad
   for j=1,#clock do
    local c=clock:sub(j,j)
@@ -3115,7 +3652,7 @@ local function drawPanel(scale,font)
    pair(160,if dirty then wds[25] else wds[24].." "..lv.."   "..rating(profile),wds[17].." "..t.shift.done.."   $"..t.shift.earned,if dirty then red else gold)
    local q=t.quote
    if t.result then
-    pair(188,wds[t.person],t.result.stars.."/5   "..string.format("x%.1f",t.mult),mint)
+    pair(188,wds[t.person],t.result.stars.."/5   "..string.format("x%.2f",t.mult),mint)
     pair(215,(if t.result.up then wds[24].." "..lv.." !  " else "")..wds[23],"+$"..q.tip,gold)
     pair(242,wds[20].."  "..profile.peak,string.format("%.2f km",t.meters/1000))
    elseif t.phase=="dispatch" then
@@ -3125,15 +3662,17 @@ local function drawPanel(scale,font)
    else
     local g=goals[t.person]
     local color=if not q or q.pending then gold elseif q.met then mint else red
-    pair(188,wds[t.person]..(if not q or q.pending or g[2]>0 then "   +$"..g[6] else ""),string.format("x%.1f",t.mult)..(if q and index~=5 and index~=6 then "  $"..q.cash else ""),mint)
+    local noTip=t.event=="runner"
+    pair(188,wds[t.person]..(if not noTip and (not q or q.pending or g[2]>0) then "   +$"..g[6] else ""),string.format("x%.2f",t.mult)..(if q and index~=5 and index~=6 then "  $"..q.cash else ""),mint)
     local current=if g[2]>0 then t.used.."%" elseif g[3]>0 and t.stage==t.level.stops and t.target and t.carPos and distance(t.target,t.carPos)<50 then string.format("%.1f m",distance(t.target,t.carPos)) else ""
     local goal=goalText(t.person)
     if measure(goal)+measure(current)+8*s>inner then current="" end
-    pair(215,goal,if current~="" then current elseif q and not q.pending then (if q.met then "+$"..g[6] else "$0") else "...",color)
+    pair(215,goal,if noTip then "$0" elseif current~="" then current elseif q and not q.pending then (if q.met then "+$"..g[6] else "$0") else "...",color)
     box(6*s,218*s,4*s,14*s,color)
     if t.phase=="waiting" or t.phase=="board" then
      pair(242,t.zone or "",t.offer or "",gold)
      if t.signal and t.phase=="waiting" and t.pulse%1<.55 then box(6*s,98*s,4*s,15*s,gold) end
+ elseif t.phase=="ride" and t.event then pair(242,S.label(t),"",mint)
  elseif t.phase=="ride" and t.life and Life.label(t.life) then pair(242,Life.label(t.life),"",mint)
     elseif t.phase=="ride" and t.place then pair(242,t.place,string.format("%.2f km",t.meters/1000),mint)
     else
@@ -3164,6 +3703,47 @@ function hudFont.adjust(action)
  local status=if ok and saved then "" elseif activeLocale=="fr" then " (non sauvegardé)" else " (not saved)"
  hint(string.format("HUD : %d%%",math.round(hudScale*100))..status)
 end
+function S.apply(dt)
+ if not next(S.pending) then return end
+ for key,v in pairs(S.pending) do
+  if key=='hud_scale' then hudScale=v;hudFont.last='';hudFont.preview=3
+  elseif key=='difficulty' then timerMode=v;timerPercent=({easy=120,normal=100,hard=85,expert=70})[v];calmPassengers=v=='easy' or S.forced
+  else S.cfg[key]=v end
+  local ok,saved=pcall(function() return vise.storage.set(key,v) end)
+  if not ok or not saved then vise.log('[taxi] setting not saved: '..key) end
+ end
+ table.clear(S.pending)
+end
+function S.panel()
+ local p=profile;local txt=S.text
+ ui.text('Taxi 7 | '..rating(p)..' | '..p.done..txt(' courses',' fares')..' | $'..p.earned)
+ if not generation then ui.text(controls.label..txt(' : charger la carrière',': load career')) end
+ if ui.button(txt('Carrière / Réglages','Career / Settings')) then S.stats=not S.stats end
+ if S.stats then
+  ui.text(string.format('%.1f km | %d XP | %s %d | %s $%d',p.meters/1000,p.xp,txt('Série max','Best streak'),p.peak,txt('Pourboires','Tips'),p.tips))
+  ui.text(txt('Spéciales : ','Special: ')..p.special..txt(' | Échecs : ',' | Failed: ')..p.failed)
+  ui.separator()
+  for i,b in ipairs(S.badges) do
+   local won=bit32.band(p.awards,2^(i-1))~=0
+   ui.text((won and '[+] ' or '[ ] ')..b[4]..'  '..math.min(p[b[1]],b[2])..'/'..b[2]..'  $'..b[3])
+  end
+  ui.separator();ui.text(txt('Dernières courses : montant prévu / prime succès','Recent fares: expected / award'))
+  for i=1,5 do if p['status'..i]>0 then ui.text(string.format('%s  $%d / $%d   %d/5',S.codes[p['status'..i]] or '?',p['cash'..i],p['bonus'..i],p['score'..i])) end end
+  return
+ end
+ if ui.button(txt('Difficulté : ','Difficulty: ')..timerMode) then local modes={'easy','normal','hard','expert'};S.pending.difficulty=modes[(table.find(modes,timerMode) or 0)%4+1] end
+ local value,changed=ui.slider_float('HUD',S.pending.hud_scale or hudScale,.75,2);if changed then S.pending.hud_scale=value end
+ for _,d in ipairs(S.settings) do
+  local key=d[1];local label=txt(d[5],d[6]);local v=S.pending[key];if v==nil then v=S.cfg[key] end
+  if S.qa and key=="event_rate" then ui.text(label.." : 100% (QA)")
+  else
+  if type(v)=='boolean' then value,changed=ui.checkbox(label,v) else value,changed=ui.slider_int(label,v,d[3],d[4]) end
+  if changed then S.pending[key]=value end
+  end
+ end
+end
+if ui and ui.on_menu and ui.window then ui.on_menu(function() ui.window('Taxi Leonida | 1.9.0',S.panel) end) end
+
 function hudFont.status(value)
  if hudFont.last~=value then hudFont.last=value;hudFont.message=value end
 end
@@ -3246,6 +3826,7 @@ vise.on_tick(function(dt)
  dt=gameStep(dt);if dt<=0 then return end
  local action=controls.read()
  hudFont.adjust(action)
+ S.apply(dt)
  if hudFont.message then vise.log("[taxi] HUD font: "..hudFont.message);hudFont.message=nil end
  hudFont.preview=math.max(0,hudFont.preview-dt)
  refreshLanguage(dt)
@@ -3254,4 +3835,4 @@ vise.on_tick(function(dt)
  updateDisplay(math.clamp(tonumber(dt) or 0,0,0.2))
 end)
 vise.on_unload(function() endShift(nil) end)
-vise.log("[taxi-leonida-service] v1.8.0 / Living Passengers / PlayStation L1 + D-pad Right, Xbox LB + D-pad Right or T: "..badge)
+vise.log("[taxi-leonida-service] v1.9.0 / Streets of Leonida / PlayStation L1 + D-pad Right, Xbox LB + D-pad Right or T: "..badge)

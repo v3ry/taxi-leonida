@@ -1,4 +1,4 @@
-# Taxi Leonida v1.8.0 — Living Passengers
+# Taxi Leonida v1.9.0 — Streets of Leonida
 
 ![Taxi Leonida — a passenger steps out of an orange taxi](https://raw.githubusercontent.com/v3ry/taxi-leonida/main/media/portwatch/banner.png)
 
@@ -8,6 +8,14 @@ Project website: [www.v3ry3d.com](https://www.v3ry3d.com).
 
 portwatch-verify-qfqzg5b4azvp
 
+## Streets of Leonida
+
+A passenger may run without paying, need a getaway driver or ask you to pick up a friend. Catch fare dodgers on foot or use the service shortcut to give up without ending your shift. A getaway bonus requires a confirmed pursuit. If the second rider is unavailable, the trip continues directly.
+
+- Adjustable event frequency (40% by default), time, weather and location fare modifiers, career goals and 272 English audio clips. The core HUD supports 13 languages; some new prompts are in French or English.
+- Start or stop service with **T** or **L1/LB + D-pad Right**. Hold L1/LB and press Up, Down or Left to enlarge, shrink or reset the HUD. Thanks to @VincentCATILLON for gamepad support (#5).
+- If an immediate wallet check is inconclusive, check your balance before assuming a payment failed. The mod never retries that credit automatically.
+
 ## Requirements
 
 - GTA VI build **1.0.2.1**, story mode, on a Windows runner supported by VISE. Developed against a VODKA/LARP setup; other runners and builds have not been verified.
@@ -15,8 +23,8 @@ portwatch-verify-qfqzg5b4azvp
 
 ## Install and play
 
-1. Download and extract [Taxi-Leonida-v1.8.0.zip](https://github.com/v3ry/taxi-leonida/releases/download/v1.8.0/Taxi-Leonida-v1.8.0.zip). Back up your save before upgrading. Keep your customized `.data/taxi-leonida-service.json` if upgrading.
-2. With the game closed, copy `taxi-leonida-service.luau`, `.data/taxi-leonida-service.json` (preserve the `.data/` subfolder) and the `taxi_us/`, `taxi_living/` and `taxi_fonts/` folders into `vodka-win64/scripts/`. Replace the old service and remove any duplicate copies or legacy `03-taxi-leonida.luau`. Keep a separate save when trying mods. On upgrade, keep your existing JSON instead of overwriting it.
+1. Download and extract [Taxi-Leonida-v1.9.0.zip](https://github.com/v3ry/taxi-leonida/releases/download/v1.9.0/Taxi-Leonida-v1.9.0.zip). Back up your save before upgrading. Keep your customized `.data/taxi-leonida-service.json` if upgrading.
+2. With the game closed, back up your GTA save before career migration. Extract the ZIP into the active VISE root (the folder containing `vise.log`), merging `scripts/`. Keep your existing settings and only one copy of the service script.
 3. In free roam, get into the driver's seat of an existing **Stanier G2**, **Sojourn**, **Karin Allander**, **Karin Vivanite** or **Declasse Granger** (not the 3600LX) and use the [service shortcut](#controls). On DualShock 4 or DualSense, hold **L1** and tap **D-pad right**. On Xbox, use **LB + D-pad right**. On keyboard, press **T**. The default configuration accepts the civilian variants of those base models as well as taxis. Repeat the service shortcut to stop the service.
 4. Follow the yellow marker to your pickup and stop for the passenger to board. At the destination, pull over on the marked side and stop until the passenger gets out. Successful fares pay GTA dollars and the next fare dispatches automatically.
 
@@ -190,7 +198,7 @@ The top-right panel shows how much time you have left, the distance to the marke
 
 ## US voice pack
 
-Ten synthetic American passenger voices and two radio dispatchers deliver 244 voice clips. The dispatcher calls when the pickup is confirmed. A rider keeps the same voice from boarding to drop-off. Longer trips can trigger small talk, a request to hurry, or a reaction to rough driving. Multi-stop fares have an extra cue.
+Ten synthetic American passenger voices and two radio dispatchers deliver 272 voice clips. The dispatcher calls when the pickup is confirmed. A rider keeps the same voice from boarding to drop-off. Longer trips can trigger small talk, a request to hurry, or a reaction to rough driving. Multi-stop fares have an extra cue.
 
 Set `VOICE_VOLUME` at the top of the script from `0` (mute) to `1` (full volume), or set `DISPATCH_RADIO=false` for passengers only. No extra key or online service is required. The clips play through VISE's `audio.play_at` on Windows, centered, without replacing game dialogue or animating lips. Original game speech can still be heard. If audio isn't available, missions continue silently. Check that `scripts/taxi_us/ava_arrival1.opus` exists and, on Windows N, install the Media Feature Pack if needed.
 
@@ -204,11 +212,11 @@ If the runner doesn't expose the language or returns an unknown ID, the service 
 
 ## Experimental: TOTO spawner
 
-The optional [stock-only TOTO script](https://github.com/v3ry/taxi-leonida/blob/v1.8.0/experimental/taxi-toto.luau) is **not included in the installation ZIP**. Remove older TOTO versions: a crash was reported after exiting the vehicle with the old customization logic. The replacement requests a civilian Stanier G2 without changing any parts. This optional spawn shortcut requires a keyboard. For controller-only play, use an existing eligible vehicle. To try it, add the script beside the service and type **T O T O** quickly on foot near a clear road. If it doesn't appear, use an existing vehicle. No need to get out and back in.
+The optional [stock-only TOTO script](https://github.com/v3ry/taxi-leonida/blob/v1.9.0/experimental/taxi-toto.luau) is **not included in the installation ZIP**. Remove older TOTO versions: a crash was reported after exiting the vehicle with the old customization logic. The replacement requests a civilian Stanier G2 without changing any parts. This optional spawn shortcut requires a keyboard. For controller-only play, use an existing eligible vehicle. To try it, add the script beside the service and type **T O T O** quickly on foot near a clear road. If it doesn't appear, use an existing vehicle. No need to get out and back in.
 
 ## Uninstall
 
-Close the game and remove `scripts/taxi_us/`, `scripts/taxi_living/`, `scripts/taxi_fonts/` and the Luau files you installed. Removing them disables the mod; it does not reverse previously earned in-game cash or erase career data already written to your save.
+Close the game and remove `scripts/taxi_us/`, `scripts/taxi_living/`, `scripts/taxi_dispatch/`, `scripts/taxi_fonts/` and the Luau files you installed. Removing them disables the mod; it does not reverse previously earned in-game cash or erase career data already written to your save.
 
 ## Development
 
