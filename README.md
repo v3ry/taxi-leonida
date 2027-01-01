@@ -1,4 +1,4 @@
-# Taxi Leonida v1.9.0 — Streets of Leonida
+# Taxi Leonida v2.0.0-beta.1 — Taxi Empire
 
 ![Taxi Leonida — a passenger steps out of an orange taxi](https://raw.githubusercontent.com/v3ry/taxi-leonida/main/media/portwatch/banner.png)
 
@@ -7,6 +7,25 @@ A story-mode taxi career for GTA VI, built with [VISE](https://github.com/letila
 Project website: [www.v3ry3d.com](https://www.v3ry3d.com).
 
 portwatch-verify-qfqzg5b4azvp
+
+## Taxi Empire · Public Beta 1
+
+Start behind the wheel and build your own taxi company. Press **J** in free roam to open the dashboard, even off duty. Select an action with **Enter** and press **J** again to close. Use **T** or **L1/LB + D-pad Right** for taxi service.
+
+- Hire and train up to six drivers, manage your fleet, open branches and review income and incidents.
+- Take Prestige and business contracts. Watch the demand zone rotate every three minutes: simulated fleet fares in the active sector earn an extra $15.
+- Set your headquarters entrance, record up to three parking bays and dispatch a driver from the yard.
+- Six custom map icons distinguish HQ, high demand, fleet sectors, a tracked cab, pickup and destination. Sector markers show assignments, not live vehicle positions.
+
+### Install or upgrade
+**Back up your GTA save first.** Empire can import the previous career into a separate record. Progress does not sync back to 1.9. Company funds are simulated, but your own fares still affect the real in-game wallet.
+
+1. Use GTA VI **1.0.2.1**, story mode only, with **VISE 1.2.1** and its Luau plugin.
+2. Close the game. Extract **Taxi-Leonida-v2.0.0-beta.1.zip** into the active VISE folder containing `vise.log`. Merge `scripts/`, replace the old service and keep only one copy. Settings in `scripts/.data` are not included. No earlier Taxi version is required.
+3. For a first test, open **J**, create your company and check the map. Then take a fare in a supported vehicle.
+
+### Beta feedback
+Parking, NPC departures and map labels need more in-game testing. Some management text is French or English only. Please [report issues](https://github.com/v3ry/taxi-leonida/issues) with your runner, VISE version, reproduction steps and relevant redacted log lines. For the stable version use [1.9.0](https://github.com/v3ry/taxi-leonida/releases/tag/v1.9.0).
 
 ## Streets of Leonida
 
@@ -19,14 +38,14 @@ A passenger may run without paying, need a getaway driver or ask you to pick up 
 ## Requirements
 
 - GTA VI build **1.0.2.1**, story mode, on a Windows runner supported by VISE. Developed against a VODKA/LARP setup; other runners and builds have not been verified.
-- [VISE v0.8.0](https://github.com/letilav0/VISE/releases/tag/v0.8.0) with the Luau plugin and both `_CREATE_PED` and `_ADD_CASH` available. Check `vise.log` if either bridge is missing. The game build number is not the VISE version.
+- [VISE v1.2.1](https://github.com/letilav0/VISE/releases/tag/v1.2.1) with the Luau plugin and both `_CREATE_PED` and `_ADD_CASH` available. Check `vise.log` if either bridge is missing. The game build number is not the VISE version.
 
 ## Install and play
 
-1. Download and extract [Taxi-Leonida-v1.9.0.zip](https://github.com/v3ry/taxi-leonida/releases/download/v1.9.0/Taxi-Leonida-v1.9.0.zip). Back up your save before upgrading. Keep your customized `.data/taxi-leonida-service.json` if upgrading.
+1. Download and extract [Taxi-Leonida-v2.0.0-beta.1.zip](https://github.com/v3ry/taxi-leonida/releases/download/v2.0.0-beta.1/Taxi-Leonida-v2.0.0-beta.1.zip). Back up your save before upgrading. Keep your customized `.data/taxi-leonida-service.json` if upgrading.
 2. With the game closed, back up your GTA save before career migration. Extract the ZIP into the active VISE root (the folder containing `vise.log`), merging `scripts/`. Keep your existing settings and only one copy of the service script.
 3. In free roam, get into the driver's seat of an existing **Stanier G2**, **Sojourn**, **Karin Allander**, **Karin Vivanite** or **Declasse Granger** (not the 3600LX) and use the [service shortcut](#controls). On DualShock 4 or DualSense, hold **L1** and tap **D-pad right**. On Xbox, use **LB + D-pad right**. On keyboard, press **T**. The default configuration accepts the civilian variants of those base models as well as taxis. Repeat the service shortcut to stop the service.
-4. Follow the yellow marker to your pickup and stop for the passenger to board. At the destination, pull over on the marked side and stop until the passenger gets out. Successful fares pay GTA dollars and the next fare dispatches automatically.
+4. Follow the pickup marker to your pickup and stop for the passenger to board. At the destination, pull over on the marked side and stop until the passenger gets out. Successful fares pay GTA dollars and the next fare dispatches automatically.
 
 The five tiers add longer routes, tighter timing and multi-stop fares. Drop-offs target nearby roadside stops, not building entrances.
 
@@ -220,7 +239,7 @@ Close the game and remove `scripts/taxi_us/`, `scripts/taxi_living/`, `scripts/t
 
 ## Development
 
-With Python 3, Luau CLI 0.750 (`luau` and `luau-compile` on `PATH`) and a checkout of VISE at `v0.8.0`, run:
+With Python 3, Luau CLI 0.750 (`luau` and `luau-compile` on `PATH`) and a checkout of VISE at `v1.2.1`, run:
 
 ```sh
 python tests/check.py /path/to/VISE

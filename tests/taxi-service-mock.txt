@@ -29,10 +29,14 @@ local logs={}
 local modHash="0x96826311FB061B98"
 local vise={native={},input={},gameui={},on_tick=function(f)tick=f end,on_unload=function(f)unload=f end,log=function(s)table.insert(logs,s) end}
 function vise.mm3_64(k) return ({stanierg2="0xBF0A70C52349C98F",minivan="0xAFB9906D03F76A66",allander="0xF6A2671DB763F034",vivanite="0xBCAF15C845737BDD",granger="0x1226EFAFEE3CCE80"})[k] or modHash end
-function vise.input.just_pressed(k) assert(k=="T");return key end
+function vise.input.just_pressed(k) return k=="T" and key end
 function vise.gameui.mission_flag() return mission end
-function vise.gameui.save_get(name) assert(name=="Taxi Leonida Service v1");return gen,stored,reading end
-function vise.gameui.save_set(name,g,s) assert(name=="Taxi Leonida Service v1" and g==gen); if failSave then return false end;stored=s;autosave+=1;return true end
+local legacyRead,a8Read
+function vise.gameui.save_get(name)
+ if name=="Taxi Empire A8" then return gen,a8Read,reading end
+ if name=="Taxi Leonida Service v1" then return gen,legacyRead,reading end
+ assert(name=="Taxi Empire A9");return gen,stored,reading end
+function vise.gameui.save_set(name,g,s) assert(name=="Taxi Empire A9" and g==gen); if failSave then return false end;stored=s;autosave+=1;return true end
 function vise.native.resolve(k) return resolves and k~=missing and "0x1111111111111111" or nil end
 function vise.native.handle_valid(h) return h==p or h==v or h==r or h==buddy end
 local function write3(b,x,y,z) buffer.writef32(b,0,x);buffer.writef32(b,4,y);buffer.writef32(b,8,z) end
@@ -174,6 +178,166 @@ local function load_mod()
   ui.text=function() end;ui.button=function() return false end;ui.separator=ui.text
   ui.slider_int=function(_,v) return v,false end;ui.checkbox=ui.slider_int;ui.slider_float=ui.slider_int
   S.stats=true;S.panel();S.stats=false;S.panel()
+  generation=gen;dirty=false;failSave=false;profile=decode('10,2,900,350');local initial=wallet
+  profile=decode(encode(profile));assert(profile.company==0)
+  local function buy(id) S.commit({id=id,p=profile,g=gen,rev=profile.rev}) end
+  do
+   local function tap(k) S.deskInput(function(x) return x==k end);S.deskRefresh();if S.desk then hud() end end
+   tap('J');assert(S.desk.page.rows[S.desk.page.cursor].id=='start');tap(13);assert(S.order.id=='start');S.order=nil;tap('J');assert(not S.desk)
+  end
+  local stale={id='start' ,p=profile,g=gen,rev=0}
+  failSave=true;buy('start');assert(profile.company==0);failSave=false
+  ui.button=function() return true end;S.empire(profile);assert(S.order and profile.company==0);S.commit(S.order);S.order=nil
+  assert(profile.bank==1000 and stored:sub(1,3)=='C7:');buy('staff');assert(profile.staff==0)
+  buy('fleet');buy('staff');S.commit(stale);buy('start');assert(profile.bank==0 and S.net(profile)==55)
+  buy('black');assert(profile.black==0);profile=decode(stored)
+  local trip={comfort=95,executive=true};assert(S.private(trip)==120);trip.hit=true;assert(S.private(trip)==0)
+  S.book(trip,{base=400});assert(profile.bank==100 and profile.runs1==0);profile.done+=1
+  do
+   local prev,flag=session,mission;session=nil;mission=false
+   a8Read='C6:'..table.concat(string.split(encode(profile):sub(4),','),',',1,S.v6);stored=nil;generation=nil
+   assert(loadProfile() and profile.staff==1 and profile.bank==100 and profile.runs1==0);a8Read=nil
+   for j=1,60 do S.liveTick(1) end
+   assert(profile.runs1==1 and profile.won1==1 and profile.bank==172 and wallet==initial and decode(stored).logA1==1072)
+   local prevBank=profile.bank;failSave=true;assert(not S.finishRun(1,true) and profile.bank==prevBank);failSave=false
+   assert(S.finishRun(1,false) and profile.won1==1 and profile.runs1==2 and profile.logB1==1072)
+   mission=true;for j=1,120 do S.liveTick(1) end;assert(profile.runs1==2)
+   session=prev;mission=flag;print('A9: migration C6, autonomous income, no double credit, mission freeze, failed save, history OK')
+  end
+  for i=1,250 do
+   for _,id in ipairs({'fleet','staff','black','training','branches'}) do buy(id) end
+   for k=1,profile.staff do S.settle(profile,k);profile.incident=0;profile.targetDriver=0 end;profile.done+=1;S.book(trip,{base=400});profile=assert(decode(encode(profile)))
+  end
+  assert(profile.staff==6 and profile.black==6 and profile.branches==2 and profile.training==3 and profile.bank>=0 and wallet==initial)
+  local legacy4='C4:'..table.concat(string.split(encode(profile):sub(4),','),',',1,S.v4)
+  assert(decode(legacy4).share==10)
+  local before=profile.bank;assert(profile.wear1==100);buy('fix1');buy('fix1');assert(profile.wear1==0 and profile.bank==before-200)
+  local x,y=S.rivals(profile);assert(x+y+profile.share==100 and #S.ranking(profile)==6)
+  for i,bonus in ipairs({90,110,145}) do local trip2={job=i,time=15,jobLimit=30,comfort=100};assert(S.jobPay(trip2)==bonus);trip2.time=60;trip2.hit=true;assert(S.jobPay(trip2)==0) end
+  ui.button=function() return false end;for i=1,6 do S.tab=i;S.empire(profile) end
+  do
+   local function tap(k) S.deskInput(function(x) return x==k end);S.deskRefresh();if S.desk then hud() end end
+   tap('J');for j=1,6 do assert(S.desk.page.tab==j);tap(40);tap(38);tap(39) end
+   assert(S.tab==1);tap(37);assert(S.tab==6);tap(8);assert(not S.desk);print('Dashboard J / start / six pages / arrows / close OK')
+  end
+  do
+   local old=profile
+   do
+    local call,scan,valid0=N.call,Dispatch.candidate,N.handle_valid
+    local who,enters,drives=nil,0,0;local passenger,shiftX,leaves=nil,0,0
+    N.handle_valid=function(h) return h==101 or h==102 or h==103 or h==104 end
+    N.call=function(k,sig,a,b)
+     if k=='PLAYER::GET_PLAYER_PED' then return 101 end
+     if k=='ENTITY::DOES_ENTITY_EXIST' then return true end
+     if k=='ENTITY::GET_ENTITY_MODEL' then return 'M' end
+     if k=='ENTITY::GET_ENTITY_COORDS' then return S.base.x+shiftX,S.base.y,S.base.z end
+     if k=='0x8F49AC9944BF22DD' then return if b==-1 then who elseif b==2 then passenger else nil end
+     if k=='0xE5D157829F6B52FE' then return if a==who or a==passenger then 102 else nil end
+     if k=='PLAYER::GET_PLAYER_WANTED_LEVEL' or k=='ENTITY::GET_ENTITY_SPEED' then return 0 end
+     if k=='TASK::TASK_ENTER_VEHICLE' then enters+=1 end
+     if k=='TASK::TASK_LEAVE_VEHICLE' then leaves+=1 end
+     if k=='TASK::TASK_VEHICLE_DRIVE_WANDER' then assert(who==103 and a==103 and b==102);drives+=1 end
+     return false
+    end
+    Dispatch.candidate=function() return 103,S.base end
+    S.watchFleet={i=1,p=101,v=102,m='M',g=generation,age=0,poll=0,phase='exit'}
+    local previousSession=session;session=nil
+    S.patrolTick(1);S.patrolTick(1);assert(enters==1 and drives==0,'boarding: '..enters..' '..tostring(S.watchFleet))
+    who=103;S.patrolTick(1);S.patrolTick(8);assert(drives==1)
+    who=nil;S.patrolTick(1);assert(not S.watchFleet)
+    S.watchFleet={i=1,p=101,v=102,m='M',g=generation,age=0,poll=0,phase='scan',auto=true}
+    S.patrolTick(1);who=103;S.patrolTick(1);Dispatch.candidate=function() return 104,S.base end
+    S.patrolTick(1);assert(enters==3 and drives==1);passenger=104;S.patrolTick(1);assert(drives==2)
+    shiftX=70;S.patrolTick(1);assert(leaves==1 and not S.watchFleet.outcome);passenger=nil;S.patrolTick(1);assert(S.watchFleet.outcome);S.stopFleet()
+    print('A9: confirmed passenger seat, movement, stop and exit OK')
+    do
+     local save=N.call;local count=0;local removed=0
+     local keys,names={},{};local key,release=vise.gameui.text_key,vise.gameui.text_key_release
+     vise.gameui.text_key=function(t) keys[count]=t;return count end
+     vise.gameui.text_key_release=function(h) assert(keys[h]);keys[h]=nil end
+     N.call=function(k,s,id,h)
+      if k=='MAP::_BLIP_SET_TEXT_BY_HASH' then assert(s=='i32,u32->' and keys[h]);names[id]=keys[h];return end
+      if k=='MAP::BLIP_ADD_FOR_COORDS'  then count+=1;return count end
+      if k=='MAP::REMOVE_BLIP' then removed+=1;return end
+      assert(k=='MAP::_BLIP_OVERRIDE_COLOUR')
+     end
+     local oldMap=vise.gameui.map;local sprites,styles=0,0
+     vise.gameui.map={sprite_add=function(name,o) assert(o.image=='taxi_map/'..name:sub(5)..'.png' and o.shape=='pin');sprites+=1;return 100+sprites end,
+     style_add=function(name,o) assert(o.sprite==100+sprites);styles+=1;return 200+styles end,
+     style_remove=function(id) styles-=1 end,sprite_remove=function(id) sprites-=1 end}
+     for _,kind in ipairs({'hq','surge','fleet','live','pickup','finish'}) do assert(nav.icon(kind)==200+sprites) end
+     assert(styles==6 and sprites==6)
+     S.mapMode=3;S.mapTick(profile);local n0=count;assert(n0>=3 and S.hqPin and S.pins[0]);S.mapTick(profile);assert(count==n0)
+     assert(names[S.hqPin] and names[S.pins[0].id]:find(S.sectors[S.peak][1],1,true))
+     for i,pin in pairs(S.pins) do if i>0 then assert(names[pin.id]==S.team[i]..' - '..S.sector(profile,i)[1]) end end
+     S.focus=1;S.mapTick(profile);assert(not S.pins[2]);S.clearMap();assert(removed==count and not S.hqPin)
+     assert(styles==6 and sprites==6);nav.releaseIcons();assert(styles==0 and sprites==0);vise.gameui.map=oldMap
+     assert(next(keys)==nil and next(nav.keys)==nil);vise.gameui.text_key=key;vise.gameui.text_key_release=release
+     print('A12.1: HQ, demand and named sectors, key release OK')
+     print('A12: six unique map sprites, cache and cleanup OK')
+     local p=table.clone(profile);local q=table.clone(p);local peak=1+3*p.runs1%8
+     assert(S.settle(p,1,true,peak)==S.settle(q,1,true)+15)
+     S.mapMode=0;S.focus=nil;N.call=save;print('A10: owned pins, focus, cleanup and demand bonus OK')
+do
+ local save=S.watchFleet;S.watchFleet=nil;local a=type(S.park());assert(a=='string' and S.park()~='')
+ assert(S.send(1)~='' and #S.lot==0)
+ S.lot={xyz(S.base.x+8,S.base.y,3.5)};S.lot[1].h=0;S.yard=true
+ session={};S.yardTick(101,S.base);assert(#S.lot==1);session=nil
+ S.resetLot();assert(#S.lot==0 and not S.yard);S.watchFleet=save
+ print('A11: bay guards, dispatch refusal without bays, yard pause and forget OK')
+end
+    end
+    session=previousSession
+    N.call,Dispatch.candidate,N.handle_valid=call,scan,valid0
+    print('Patrol: boarding, confirmed seat, single drive order, tracking cleanup OK')
+   end
+   local c5='C5:'..table.concat(string.split(encode(profile):sub(4),','),',',1,S.v5)
+   assert(decode(c5).doorX==0 and decode(c5).staff==6)
+   local a=S.depot(profile);assert(S.atDepot(profile,a) and not S.atDepot(profile,xyz(a.x+50,a.y,a.z)))
+   for j=1,6 do
+    local c=table.clone(old);c.cycles=j*3;c.bank=1000;S.openCase(c);assert(c.incident==j)
+    c=assert(decode(encode(c)));S.casePanel(c,function() end)
+    local k=table.clone(c);assert(S.closeCase(k,'decline') and k.lostCases==1)
+    local _,price=S.caseInfo(c);assert(S.closeCase(c,'resolve') and c.bank==1000-price and not S.closeCase(c,'resolve'))
+    if j>=5 then
+     profile=c;local booked=c.reserveJobs;assert(booked==j-3)
+     local tr={job=booked,reserved=true};S.book(tr,{base=0,job=110});assert(c.reserveJobs==0 and tr.deposit>=100)
+    end
+   end
+   profile=old;assert(wallet==initial)
+   print('A8: six menus, C5/C6, HQ radius, 6 cases, decline, reservation and duplicate guard OK')
+  end
+  local old=N.call;local oldResolve=N.resolve;local model='0xF6A2671DB763F034'
+  local requests,attempts,released,accepted=0,0,0,0;local post,inside,blocked,loaded,busy=false,false,true,true,true
+  session=nil;mission=false;N.resolve=function()return true end
+  N.call=function(name,s,a,b,c,d,e,f)
+   if name=='PED::GET_CLOSEST_PED' then return false end
+ if name=="STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED" then assert(a==model);released+=1;return end
+ assert(not post,"Unexpected native after spawn accepted: "..name)
+ if name=="PLAYER::GET_PLAYER_PED" then return p end
+ if name=="ENTITY::DOES_ENTITY_EXIST" then return a==p or a==v end
+ if name=="ENTITY::IS_ENTITY_DEAD" then return false end
+ if name=="0xE5D157829F6B52FE" then return inside and v or z end
+ if name=="ENTITY::GET_ENTITY_HEADING" then return 0 end
+ if name=="ENTITY::GET_ENTITY_COORDS" then assert(a==p);return 0,0,10 end
+ if name=="PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING" then buffer.writef32(d,0,a);buffer.writef32(d,4,b);buffer.writef32(d,8,c);return true end
+ if name=="VEHICLE::GET_CLOSEST_VEHICLE" then assert(e==0);return blocked and v or z end
+ if name=="STREAMING::REQUEST_COLLISION_AT_COORD" then assert(a==0 and b==10 and c==10.5);return end
+ if name=="STREAMING::REQUEST_MODEL" then assert(a==model);requests+=1;return end
+ if name=="STREAMING::HAS_MODEL_LOADED" then assert(a==model);return loaded end
+ if name=="VISE::_CREATE_VEHICLE" then
+  assert(a==model and b==0 and c==10 and d==10.5 and e==0)
+  attempts+=1;if busy then return 0 end
+  accepted+=1;post=true;return 1
+ end
+  error(name) end
+  local car={p=profile,id='car1',g=generation,rev=profile.rev}
+  S.garage(.1,car);assert(requests==0);blocked=false;S.garage(.1,car);assert(attempts==1);busy=false
+  S.garage(.3,nil);S.garage(.2,nil);S.garage(2,nil);assert(accepted==1 and released==1)
+  post=false;loaded=false;S.garage(31,car);S.garage(11,nil);assert(accepted==1 and released==2)
+  N.call=old;N.resolve=oldResolve;print('Garage blocked, busy, accepted once, timeout, cleanup; C4/C5; repairs, market, jobs OK')
+  S.empire(profile);profile.staff=7;assert(not decode(encode(profile)))
+  print('Empire: 251 cycles, 6 drivers, 3 offices, fleet, Prestige, C4, failed save and stale orders OK')
   print('Streets: events, filters, ratings, C2/C3, awards, settings OK')
  end
  do
@@ -475,6 +639,16 @@ newTrip(12,4);assert(inspect().level.stops==1);assert(inspect().deadline>0);appr
 newTrip(2,4);go(inspect().deadline*5+1);assert(inspect().phase=="ride" and inspect().extra==0);complete();assert(inspect()==nil)
 friendMissing=true;newTrip(9,0);assert(not requested and not friendLive and inspect().level.stops==1 and inspect().extra==0);complete();friendMissing=false
 newTrip(14,1);press();boarded=false;assert(not friendLive and not requested and not destination)
+do
+ gen+=1;stored="0,4,0,0";busyQueue=6;local before=creates;press()
+ for i=1,60 do
+  go(1);local trip=inspect()
+  if trip.phase=='ambient' then assert(not destination);trip.hubs={vector.create(pos.x+14000,pos.y,pos.z)} end
+  if trip.phase=='waiting' then break end
+ end
+ local t=inspect();assert(t.phase=='waiting' and t.localSpawn and creates==before+1 and destination and vector.magnitude(destination-pos)<150)
+ press();assert(not destination);print('Local fallback: 6 busy, empty scan, no 14km hub, one nearby rider OK')
+end
 local faresBefore=fareCount
 gen+=1;stored="0,4,0,0";badCurbs=4;roadsideBlocked=true;busyQueue=2;local c=creates;press();go(20)
 roadsideBlocked=false;assert(destination and creates==c+1 and busyQueue==0 and logged("pickup site 2/6"))

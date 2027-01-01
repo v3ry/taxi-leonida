@@ -17,7 +17,7 @@ CASES = (
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('vise', type=Path, help='Path to a VISE v0.8.0 checkout')
+    parser.add_argument('vise', type=Path, help='Path to a VISE v1.2.1 checkout')
     args = parser.parse_args()
     vise = args.vise.resolve()
     scripts = [str(ROOT / source) for source, _ in CASES]
